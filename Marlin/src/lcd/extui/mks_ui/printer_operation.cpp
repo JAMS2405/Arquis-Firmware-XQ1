@@ -55,6 +55,12 @@ void printer_state_polling() {
 
         gcode.process_subcommands_now(F("M25"));
 
+        #if ENABLED(PARK_HEAD_ON_PAUSE)
+          // Arquis: M25 ya estaciona el cabezal (M125) y BLOQUEA hasta que el usuario pulsa "Continuar" en el dialogo; al volver, la
+          // impresion ya se reanudo. No se repiten los movimientos de pausa ni se deja el estado en PAUSED.
+          uiCfg.print_state = IS_SD_PRINTING() ? WORKING : PAUSED;
+          if (uiCfg.print_state == WORKING) start_print_time();
+        #else
         // save the position
         uiCfg.current_x_position_bak = current_position.x;
         uiCfg.current_y_position_bak = current_position.y;
@@ -73,6 +79,7 @@ void printer_state_polling() {
 
         gCfgItems.pause_reprint = true;
         update_spi_flash();
+        #endif
       }
     #endif
   }

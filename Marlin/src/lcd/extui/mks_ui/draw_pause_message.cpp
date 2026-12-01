@@ -30,6 +30,14 @@
 #include "../../../feature/pause.h"
 #include "../../../inc/MarlinConfig.h"
 
+// Arquis: en la interfaz LVGL ui.pause_show_message() era una macro vacia, asi que NINGUN dialogo de pausa/M600 se dibujaba
+// (sin boton de continuar, sin menu de cambio de filamento) y el hotend se enfriaba esperando una confirmacion imposible.
+#include "../../marlinui.h"
+void MarlinUI::pause_show_message(const PauseMessage message, const PauseMode mode/*=PAUSE_MODE_SAME*/, const uint8_t /*extruder*/) {
+  pause_mode = mode;
+  lv_draw_pause_message(message);
+}
+
 void lv_draw_pause_message(const PauseMessage msg) {
   switch (msg) {
     case PAUSE_MESSAGE_PARKING:  clear_cur_ui(); lv_draw_dialog(DIALOG_PAUSE_MESSAGE_PARKING); break;
@@ -44,7 +52,10 @@ void lv_draw_pause_message(const PauseMessage msg) {
     case PAUSE_MESSAGE_HEATING:  clear_cur_ui(); lv_draw_dialog(DIALOG_PAUSE_MESSAGE_HEATING); break;
     case PAUSE_MESSAGE_OPTION:   pause_menu_response = PAUSE_RESPONSE_WAIT_FOR;
       clear_cur_ui(); lv_draw_dialog(DIALOG_PAUSE_MESSAGE_OPTION); break;
-    case PAUSE_MESSAGE_STATUS:
+    case PAUSE_MESSAGE_STATUS:   // fin del proceso: si hay un dialogo de pausa en pantalla, volver a la pantalla anterior
+      if (disp_state == DIALOG_UI && DIALOG_IS(PAUSE_MESSAGE_PARKING, PAUSE_MESSAGE_CHANGING, PAUSE_MESSAGE_UNLOAD, PAUSE_MESSAGE_WAITING, PAUSE_MESSAGE_INSERT, PAUSE_MESSAGE_LOAD, PAUSE_MESSAGE_PURGE, PAUSE_MESSAGE_RESUME, PAUSE_MESSAGE_HEAT, PAUSE_MESSAGE_HEATING, PAUSE_MESSAGE_OPTION))
+        goto_previous_ui();
+      break;
     default: break;
   }
 }
