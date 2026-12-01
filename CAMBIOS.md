@@ -254,7 +254,15 @@ Rama `claude/pensive-cray-ib96kb`, sobre `fdff0cd`. Código en `0bae5fc`; solo c
 
 ## Pausa y M600 (extrusor directo, sin sensor de filamento)
 - Los dialogos de pausa/M600 no se dibujaban en la UI LVGL (`ui.pause_show_message()` era una macro vacia): ahora aparecen con su boton de continuar y el menu Purgar/Continuar.
-- Pausa con `PARK_HEAD_ON_PAUSE`: M25 estaciona y espera confirmacion; ya no se repiten movimientos ni queda el estado en PAUSED.
+- Pausa con `PARK_HEAD_ON_PAUSE`: M25 estaciona y espera confirmacion. Tras **Continuar** y despues **Continuar** en el menu Purgar/Continuar, la impresion se reanuda sola.
 - `PAUSE_PARK_NOZZLE_TIMEOUT` 45 -> 150 s; descarga 100 -> 60 mm y carga rapida 0 -> 40 mm (extrusor directo).
-- Opciones: en pausa tambien aparece Velocidad (velocidad % y flujo %). Tarjetas renombradas "Velocidad" / "Flujo".
-- Sin probar en la impresora todavia.
+- Opciones: en pausa tambien aparece Velocidad (velocidad % y flujo %). Con la pausa normal desde la pantalla **no se llega a ese estado** (los dialogos ocupan la pantalla hasta reanudar). Tarjetas renombradas "Velocidad" / "Flujo".
+
+**Correcciones del 2026-11-30** (la primera version del arreglo anterior no compilaba y, una vez compilada, fallaba):
+- Compilacion: `TERN0(ANY(...))` en `pause.cpp` y falta de `#include "draw_pause_message.h"`.
+- Tras Continuar la impresion quedaba parada: la pantalla detenia la SD antes de `M25` y Marlin no la reanudaba. Ahora se vuelve a marcar como imprimiendo justo antes (`printer_operation.cpp`).
+- **Peligroso:** al pulsar despues Reanudar se ejecutaba `G1 Z0.0` sobre la pieza (posicion que ya no se guardaba). Con `PARK_HEAD_ON_PAUSE` se desactivan esos movimientos y la restauracion antigua de E (`draw_filament_change.cpp`); la posicion la recupera Marlin.
+- Una cancelacion por Wi-Fi durante la espera ya no se sobrescribe con otro estado.
+- **Filamento** durante la impresion usa `M600` (encolado; lo ejecuta `loop()`): aparca, **descarga solo**, pide insertar, carga, purga y reanuda. Empieza cuando termina la orden que se este ejecutando. Sin impresion en marcha abre la pantalla manual de siempre.
+
+**Estado:** compila (`mks_robin_nano_v3_1_usb_flash_drive_msc`: Flash 89,3 %, 424 444 B; RAM 59,6 %, 78 120 B). Pausa y cambio de filamento probados en PC con las funciones reales sobre hardware y toques simulados. **Sin probar en la impresora todavia.**

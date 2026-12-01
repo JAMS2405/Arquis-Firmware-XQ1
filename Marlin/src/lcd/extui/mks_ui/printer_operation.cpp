@@ -43,7 +43,9 @@ extern uint32_t To_pre_view;
 extern bool flash_preview_begin, default_preview_flg, gcode_preview_over;
 
 void printer_state_polling() {
-  char str_1[16];
+  #if DISABLED(PARK_HEAD_ON_PAUSE)
+    char str_1[16];
+  #endif
   if (uiCfg.print_state == PAUSING) {
     #if HAS_MEDIA
       if (!planner.has_blocks_queued() && card.getIndex() > MIN_FILE_PRINTED)
@@ -53,13 +55,21 @@ void printer_state_polling() {
         uiCfg.waitEndMoves = 0;
         planner.synchronize();
 
+        #if ENABLED(PARK_HEAD_ON_PAUSE)
+          // Arquis: la pantalla ya detuvo la lectura de la SD para vaciar los movimientos, pero M125 solo la reanuda si la encuentra
+          // imprimiendo al pausar. Se marca otra vez justo antes: pause_print() la detiene enseguida.
+          if (card.isFileOpen()) card.startOrResumeFilePrinting();
+        #endif
+
         gcode.process_subcommands_now(F("M25"));
 
         #if ENABLED(PARK_HEAD_ON_PAUSE)
-          // Arquis: M25 ya estaciona el cabezal (M125) y BLOQUEA hasta que el usuario pulsa "Continuar" en el dialogo; al volver, la
+          // Arquis: M25 ya estaciona el cabezal (M125) y BLOQUEA hasta que el usuario responde a los dialogos; al volver, la
           // impresion ya se reanudo. No se repiten los movimientos de pausa ni se deja el estado en PAUSED.
-          uiCfg.print_state = IS_SD_PRINTING() ? WORKING : PAUSED;
-          if (uiCfg.print_state == WORKING) start_print_time();
+          if (uiCfg.print_state == PAUSING) {      // si durante la espera se cancelo (p. ej. por Wi-Fi), no se pisa ese estado
+            uiCfg.print_state = IS_SD_PRINTING() ? WORKING : PAUSED;
+            if (uiCfg.print_state == WORKING) start_print_time();
+          }
         #else
         // save the position
         uiCfg.current_x_position_bak = current_position.x;
@@ -91,15 +101,19 @@ void printer_state_polling() {
 
   if (uiCfg.print_state == RESUMING) {
     if (IS_SD_PAUSED()) {
-      if (gCfgItems.pausePosX != (float)-1 && gCfgItems.pausePosY != (float)-1) {
-        sprintf_P(public_buf_m, PSTR("G1 X%s Y%s"), dtostrf(uiCfg.current_x_position_bak, 1, 1, str_1), dtostrf(uiCfg.current_y_position_bak, 1, 1, str_1));
-        gcode.process_subcommands_now(public_buf_m);
-      }
-      if (gCfgItems.pausePosZ != (float)-1) {
-        ZERO(public_buf_m);
-        sprintf_P(public_buf_m, PSTR("G1 Z%s"), dtostrf(uiCfg.current_z_position_bak, 1, 1, str_1));
-        gcode.process_subcommands_now(public_buf_m);
-      }
+      #if DISABLED(PARK_HEAD_ON_PAUSE)
+        // Arquis: con PARK_HEAD_ON_PAUSE la posicion la guarda y la recupera Marlin (M24). Las copias *_position_bak no se
+        // escriben en ese caso: usarlas aqui bajaria la boquilla a Z0, dentro de la pieza.
+        if (gCfgItems.pausePosX != (float)-1 && gCfgItems.pausePosY != (float)-1) {
+          sprintf_P(public_buf_m, PSTR("G1 X%s Y%s"), dtostrf(uiCfg.current_x_position_bak, 1, 1, str_1), dtostrf(uiCfg.current_y_position_bak, 1, 1, str_1));
+          gcode.process_subcommands_now(public_buf_m);
+        }
+        if (gCfgItems.pausePosZ != (float)-1) {
+          ZERO(public_buf_m);
+          sprintf_P(public_buf_m, PSTR("G1 Z%s"), dtostrf(uiCfg.current_z_position_bak, 1, 1, str_1));
+          gcode.process_subcommands_now(public_buf_m);
+        }
+      #endif
       gcode.process_subcommands_now(FPSTR(M24_STR));
       uiCfg.print_state = WORKING;
       start_print_time();

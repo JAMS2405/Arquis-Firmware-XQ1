@@ -103,8 +103,10 @@ static void event_handler(lv_obj_t *obj, lv_event_t event) {
           gcode.process_subcommands_now(uiCfg.extruderIndexBak == 1 ? F("T1") : F("T0"));
       #endif
       feedrate_mm_s = (float)uiCfg.moveSpeed_bak;
-      if (uiCfg.print_state == PAUSED)
-        planner.set_e_position_mm((destination.e = current_position.e = uiCfg.current_e_position_bak));
+      #if DISABLED(PARK_HEAD_ON_PAUSE)   // Arquis: con PARK_HEAD_ON_PAUSE no se guarda current_e_position_bak y E la restaura resume_print()
+        if (uiCfg.print_state == PAUSED)
+          planner.set_e_position_mm((destination.e = current_position.e = uiCfg.current_e_position_bak));
+      #endif
       thermalManager.setTargetHotend(uiCfg.hotendTargetTempBak, uiCfg.extruderIndex);
 
       goto_previous_ui();

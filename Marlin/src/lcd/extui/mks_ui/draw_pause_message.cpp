@@ -33,6 +33,7 @@
 // Arquis: en la interfaz LVGL ui.pause_show_message() era una macro vacia, asi que NINGUN dialogo de pausa/M600 se dibujaba
 // (sin boton de continuar, sin menu de cambio de filamento) y el hotend se enfriaba esperando una confirmacion imposible.
 #include "../../marlinui.h"
+#include "draw_pause_message.h"
 void MarlinUI::pause_show_message(const PauseMessage message, const PauseMode mode/*=PAUSE_MODE_SAME*/, const uint8_t /*extruder*/) {
   pause_mode = mode;
   lv_draw_pause_message(message);

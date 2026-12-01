@@ -417,8 +417,18 @@ static uint8_t   o_act[ARQ_OPT_MAX], o_n, o_power_idx;
 
 static const char *power_sub() { return gCfgItems.finish_power_off ? "Activado" : "Desactivado"; }
 
-// Cambio de filamento: mismas llamadas que ID_O_FILAMENT de draw_operation.cpp
+// Cambio de filamento. En plena impresion SD usa el M600 de Marlin (aparca, descarga, espera, carga, purga y reanuda con sus
+// dialogos). Fuera de ella, las mismas llamadas que ID_O_FILAMENT de draw_operation.cpp.
 static void filament_change() {
+  #if ENABLED(ADVANCED_PAUSE_FEATURE)
+    if (uiCfg.print_state == WORKING) {
+      // M600 espera toques en la pantalla: debe ejecutarlo loop() desde la cola. Llamarlo aqui, dentro de la tarea de LVGL
+      // (que no es reentrante), dejaria los dialogos sin responder.
+      queue.inject(F("M600"));
+      goto_previous_ui();
+      return;
+    }
+  #endif
   #if HAS_MULTI_EXTRUDER
     uiCfg.extruderIndexBak = active_extruder;
   #endif
@@ -460,8 +470,9 @@ static void options_cb(lv_obj_t *obj, lv_event_t event) {
       case ACT_OBJECTS: arq_options_clear(); lv_draw_cancel_object(); break;
     #endif
     case ACT_FILAMENT:
-      if (uiCfg.print_state == WORKING) {      // pausa la impresion y mueve el cabezal: se pide confirmacion
-        arq_dialog_open("Cambiar filamento", "Se pausar\xC3\xA1 la impresi\xC3\xB3n y el cabezal se mover\xC3\xA1 a la posici\xC3\xB3n de pausa. Aseg\xC3\xBArate de que la cama est\xC3\xA1 libre.",
+      if (uiCfg.print_state == PAUSING || uiCfg.print_state == RESUMING) break;   // pausa en curso: sus dialogos aparecen solos
+      if (uiCfg.print_state == WORKING) {      // pausa la impresion, mueve el cabezal y expulsa el filamento: se pide confirmacion
+        arq_dialog_open("Cambiar filamento", "El cabezal se apartar\xC3\xA1 y expulsar\xC3\xA1 el filamento. Sigue las indicaciones; al terminar, la impresi\xC3\xB3n contin\xC3\xBA" "a.",
                         "Pausar y cambiar", "Volver", false, options_dialog_cb, DLG_FIL_OK, DLG_FIL_NO);
       }
       else filament_change();
