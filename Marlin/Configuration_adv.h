@@ -2097,6 +2097,10 @@
   // Arquis: necesario para el offset Z permanente (arquis_tools.cpp convierte el babystep acumulado en M206 Z al salir de la pantalla).
   #define BABYSTEP_DISPLAY_TOTAL          // Display total babysteps since last G28
 
+  // Arquis: mm que puede bajar la boquilla por debajo del cero del final de carrera Z cuando hay un offset Z guardado (M206 Z
+  // positivo). Tambien es lo maximo que guarda la pantalla Babystep hacia abajo. Si hace falta mas, ajusta el final de carrera.
+  #define ARQUIS_ZOFFSET_MAX_BELOW 2.0f
+
   //#define BABYSTEP_ZPROBE_OFFSET          // Combine M851 Z and Babystepping
   #if ENABLED(BABYSTEP_ZPROBE_OFFSET)
     //#define BABYSTEP_HOTEND_Z_OFFSET      // For multiple hotends, babystep relative Z offsets

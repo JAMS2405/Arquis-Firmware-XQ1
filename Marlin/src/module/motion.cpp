@@ -967,7 +967,13 @@ void restore_feedrate_and_scaling() {
     #if HAS_Z_AXIS
       if (axis_was_homed(Z_AXIS)) {
         #if !HAS_SOFTWARE_ENDSTOPS || ENABLED(MIN_SOFTWARE_ENDSTOP_Z)
-          NOLESS(target.z, soft_endstop.min.z);
+          float min_z = soft_endstop.min.z;
+          #if defined(ARQUIS_ZOFFSET_MAX_BELOW) && HAS_M206_COMMAND
+            // Arquis: con un offset Z guardado (M206 Z > 0) el limite sigue a la Z LOGICA 0, no a la 0 de maquina (con tope). Sin
+            // esto, un offset mayor que la altura de la primera capa se recortaba. G92 no lo amplia (solo cuenta el home offset).
+            min_z -= _MAX(0.0f, _MIN(home_offset.z, float(ARQUIS_ZOFFSET_MAX_BELOW)));
+          #endif
+          NOLESS(target.z, min_z);
         #endif
         #if !HAS_SOFTWARE_ENDSTOPS || ENABLED(MAX_SOFTWARE_ENDSTOP_Z)
           NOMORE(target.z, soft_endstop.max.z);

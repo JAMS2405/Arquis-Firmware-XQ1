@@ -36,7 +36,7 @@ DASHBOARD (inicio)
 ├── HERRAM.  (se oculta al imprimir)
 │     ├── Temperatura · Extruir · Mover
 │     ├── Home ──────── Home todo · X · Y · Z · Motores off · Motores XY
-│     ├── Malla 5x5 (nuevo) ── nivelación manual de 25 puntos con papel
+│     ├── Malla cama ───────── nivelación manual 3x3 o 5x5 con papel
 │     ├── Nivelar cama ─────── los tornillos (5 puntos)
 │     ├── Filamento ────────── Cargar / Descargar
 │     └── Más ──────────────── G-code (consola)
@@ -102,7 +102,7 @@ Muestra el **progreso**, el tiempo transcurrido y restante (cuando hay datos suf
 
 ![Fin de impresión](manual/img/print_fin.png)
 
-**Bloqueado mientras imprime:** *Herram.* se oculta y *Mover* y *Ajustes* se deshabilitan, para no estropear la pieza. *Rendimiento*, *PID* y la *Malla 5x5* también se niegan a cambiar nada si hay una impresión en curso.
+**Bloqueado mientras imprime:** *Herram.* se oculta y *Mover* y *Ajustes* se deshabilitan, para no estropear la pieza. *Rendimiento*, *PID* y la *Malla cama* también se niegan a cambiar nada si hay una impresión en curso.
 
 ## 2.4 Opciones durante la impresión
 
@@ -115,7 +115,7 @@ Muestra el **progreso**, el tiempo transcurrido y restante (cuando hay datos suf
 | Ventiladores | siempre | Porcentaje de cada ventilador |
 | Autoapagado | si la placa controla la alimentación | Apaga la impresora al terminar (verde = activo) |
 | Velocidad | imprimiendo | **Movimiento %** y **flujo %**, con pasos de 1, 5 y 10 (mínimo 10 %, máximo 999 %) |
-| Babystep | imprimiendo | Ajuste fino de Z con pasos de 0,01 / 0,05 / 0,1 mm; **se guarda al volver** |
+| Babystep | imprimiendo | Ajuste fino de Z con pasos de 0,01 / 0,05 / 0,1 mm; el Z **se guarda como `M206 Z` al salir** de la pantalla y vale para las siguientes impresiones. Hacia abajo se guardan como máximo **2 mm** desde el final de carrera |
 | Extruir / Mover | en pausa | Igual que las pantallas normales |
 | Objetos | si el G-code define objetos | Mapa y lista (apartado 3.1) |
 
@@ -181,18 +181,20 @@ Cambia el objetivo del hotend o de la cama con pasos de 1, 5 y 10 °C y preajust
 
 Muestra los 5 puntos; cada uno sube, se desplaza y baja. **Despeja la cama antes.** Hace `G28 L0` para que la malla no interfiera al ajustar tornillos. Hazlo **antes** de medir la malla.
 
-## 5.3 Malla 5x5 (nivelación manual de 25 puntos, sin sonda)
+## 5.3 Malla de cama (nivelación manual 3x3 o 5x5, sin sonda)
 
 Mide la cama con el **método del papel** y guarda una malla bilineal que Marlin aplica en cada movimiento, también al imprimir, sin tocar el G-code ni el slicer. Guía técnica completa: `docs/arquis/MALLA_5x5.md`.
 
 ![Malla guardada](manual/img/malla_guardada.png)
 
-**Pantalla principal** (sin sesión): mapa con la malla guardada, estado (*Malla activa / inactiva / Sin malla*), temperatura de calibración y los botones **Iniciar medición · Activar/Desactivar · Guardar · Cargar**.
+**Pantalla principal** (sin sesión): mapa con la malla guardada, estado (*Malla activa / inactiva / Cambios sin guardar / Sin malla*), temperatura de calibración, **3x3 · 5x5** en la barra superior y los botones **Medir todo · Corregir · Activar/Desactivar · Guardar · Cargar**.
 
-**Procedimiento**
+**3x3 o 5x5.** Elige arriba antes de medir: 9 o 25 puntos. En 3x3 el firmware calcula los puntos intermedios y compensa igual que una malla 3x3.
+
+**Medir toda la cama**
 
 1. Ajusta los tornillos (*Nivelar cama*), limpia la boquilla y **retira objetos de la cama**.
-2. **Herram. → Malla 5x5**. Elige la temperatura de calibración (−/+ 5 °C; 0 = no calentar) → **Iniciar medición** → confirmar.
+2. **Herram. → Malla cama**. Elige 3x3 o 5x5 y la temperatura de calibración (−/+ 5 °C; 0 = no calentar) → **Medir todo** → confirmar.
 3. La máquina calienta la cama, espera 30 s, hace `G28 L0` y va al punto 1.
 
 ![Calentando](manual/img/malla_calentando.png)
@@ -201,12 +203,22 @@ Mide la cama con el **método del papel** y guarda una malla bilineal que Marlin
 
 ![Ajustando un punto](manual/img/malla_ajustando.png)
 
-5. **Repetir**: toca un punto ya medido en el mapa y pulsa *Repetir*.
-6. Con los 25 puntos aparece la **revisión** (azul = más baja, ámbar = más alta; máximo, mínimo, rango y desviación). **Guardar** valida, activa la malla y ejecuta `M500`.
+5. **Ir a otro punto:** toca en el mapa cualquier casilla y pulsa **Ir a P…** (pendiente) o **Repetir P…** (ya medida). Un punto saltado queda pendiente: vuelve a él cuando quieras o el asistente lo pedirá al final. *Repetir* sin tocar nada vuelve al último confirmado.
+6. Con todos los puntos aparece la **revisión** (azul = más baja, ámbar = más alta; máximo, mínimo, rango y desviación). **Guardar** valida, activa la malla y ejecuta `M500`.
 
 ![Revisión](manual/img/malla_revision.png)
 
 7. **Cancelar** (o ◄) descarta las mediciones y **conserva la última malla válida**.
+
+**Corregir solo algunos puntos** (sin recorrer toda la cama)
+
+1. En la pantalla principal pulsa **Corregir** → *Iniciar*. Hace Home y pide medir primero el **centro**, que es la referencia.
+2. En la revisión, toca el punto a corregir → **Medir P…**, ajusta y confirma. Repite con los que quieras.
+3. **Guardar**. Los puntos que no mediste no cambian. Los medidos de nuevo llevan borde verde.
+
+Si sospechas que **el centro quedó mal medido**: en la pantalla principal toca un punto en el que confíes → **Medir desde aquí** (será la referencia) y después mide el centro.
+
+**Ajuste fino sin medir:** en la pantalla principal toca un punto → **−0.01 / +0.01** (+ deja la boquilla más alta en ese punto) → **Guardar**. El centro no se ajusta: la altura general se cambia con Babystep. Hasta guardar aparece *Cambios sin guardar*.
 
 Después de cada `G28` la malla se activa sola. Ajusta el **Z-offset en el centro de la cama**. Seguridad: Z entre −2,00 y 10 mm; los pasos gruesos no bajan de Z = 0,5 mm.
 
@@ -333,7 +345,7 @@ Son los de `Configuration.h` y `Configuration_adv.h`. **Tu EEPROM puede tener ot
 
 | Quiero… | Pantalla | Orden de Marlin | ¿Se guarda? |
 |---|---|---|---|
-| Nivelar la cama con la hoja | Herram. → Malla 5x5 | (interna; `G28 L0`) | Sí (la malla va a la EEPROM) |
+| Nivelar la cama con la hoja | Herram. → Malla cama | (interna; `G28 L0`) | Sí (la malla va a la EEPROM) |
 | Ajustar los tornillos | Herram. → Nivelar cama | — | — |
 | Z-offset | Parámetros → Nivelación; Babystep (imprimiendo) | `M290`, offsets | Babystep sí, al volver |
 | Autoajuste PID | Ajustes → PID | `M303` → `M301` / `M304` | Sí |
@@ -364,7 +376,7 @@ El nombre que ve el usuario (*Ajustes → Sistema → Máquina*) es el del perfi
 2. **Flashear** (capítulo 11) y comprobar en *Ajustes → Sistema* la versión de Marlin y de la interfaz.
 3. **Reaplicar tus ajustes** (pasos/mm, corrientes…) y *Memoria → Guardar*.
 4. **Ejes y finales de carrera:** *Home todo* con la cama despejada; mira *Sistema → Diagnóstico*.
-5. **Tornillos** (*Nivelar cama*) y después **Malla 5x5**.
+5. **Tornillos** (*Nivelar cama*) y después **Malla cama**.
 6. **PID** de hotend y de cama.
 7. **Z-offset** en el centro con el papel, y primera capa.
 8. **Rendimiento:** torres de prueba en este orden: **caudal → frecuencia de shaping → K → aceleración**.
@@ -381,7 +393,7 @@ Copia `Robin_nano_v3.bin` y la carpeta `assets` (la de `sd_assets/` de este repo
 
 # 12. Seguridad
 
-- Haz *Home*, *Nivelar cama*, *Malla 5x5* y *Mover* con la **cama despejada**.
+- Haz *Home*, *Nivelar cama*, *Malla cama* y *Mover* con la **cama despejada**.
 - Si un sensor sale en **Revisar** (Sistema), revisa el termistor y su cable **antes de calentar**.
 - Las protecciones térmicas de Marlin (`THERMAL_PROTECTION_*`, `WATCH_PID`) siguen activas; la interfaz no las cambia.
 - **Rendimiento:** sube la aceleración poco a poco; una aceleración excesiva pierde pasos o golpea el cabezal. La aceleración máxima del eje es el techo.
@@ -396,7 +408,7 @@ Copia `Robin_nano_v3.bin` y la carpeta `assets` (la de `sd_assets/` de este repo
 | `pio` no se reconoce | Instala Git y PlatformIO, o usa la terminal de PlatformIO dentro de VS Code |
 | `TMCStepper.h: No such file` al compilar | Borra `.pio/libdeps` y `~/.platformio/.cache`, o usa otro `PLATFORMIO_WORKSPACE_DIR` |
 | Tras flashear, los ajustes vuelven a fábrica | Cambió el tamaño de la EEPROM: reaplica y pulsa Guardar (anota `M503` antes de flashear) |
-| La malla no se aplica | Mira *Sistema → Malla de cama*: ¿Activa? Se activa tras cada `G28`; si no, *Malla 5x5 → Activar* |
+| La malla no se aplica | Mira *Sistema → Malla de cama*: ¿Activa? Se activa tras cada `G28`; si no, *Malla cama → Activar* |
 | «No se pudo cambiar» en Rendimiento | La impresora no está quieta: imprimiendo, moviéndose, o con el PID o la malla en curso |
 | Shaping no deja bajar de 25 Hz | Es el mínimo del búfer compilado (ver `RENDIMIENTO.md`) |
 | «Cancelación bloqueada» en Objetos | Es intencionado hasta validar la cancelación real (apartado 3.1) |

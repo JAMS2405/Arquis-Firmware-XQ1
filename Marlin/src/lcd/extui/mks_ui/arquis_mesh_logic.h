@@ -37,7 +37,15 @@
  *   - Desviacion relativa (la que se muestra): igual que la correccion.
  *
  * INDICES: p = iy * 5 + ix  (ix: columna, de izquierda a derecha; iy: fila, de delante hacia atras: Y crece hacia atras).
- * ORDEN DE MEDICION (seq 0..24): serpentina por filas empezando delante-izquierda; es el mismo orden que G29 manual de Marlin.
+ * ORDEN DE MEDICION: serpentina por filas empezando delante-izquierda; en 5x5 es el mismo orden que G29 manual de Marlin.
+ *
+ * TAMANO DE MEDICION (n = 3 o 5): Marlin guarda SIEMPRE una malla 5x5 (el tamano se fija al compilar y la EEPROM no cambia). En 3x3 se
+ * miden solo los "nodos" (filas y columnas 0, 2 y 4) y los otros 16 puntos se calculan como la media de sus vecinos. Como la
+ * interpolacion es bilineal, el resultado compensa igual que una malla 3x3 real.
+ *
+ * CORREGIR UNA MALLA GUARDADA: se mide primero un punto de REFERENCIA (por defecto el centro); las alturas de los demas se reconstruyen
+ * a partir de las correcciones guardadas y despues se vuelven a medir solo los puntos que se quieran. Si la referencia es otro punto
+ * en el que se confia y se vuelve a medir el centro, se corrige un centro mal medido.
  */
 
 #include <stdint.h>
@@ -46,6 +54,10 @@
 #define ARQ_MESH_N        5
 #define ARQ_MESH_PTS      25
 #define ARQ_MESH_CENTER   12            // indice de la referencia (fila 2, columna 2)
+#define ARQ_MESH_N_SMALL  3             // medicion reducida (9 puntos)
+#define ARQ_MESH_NONE     0xFF          // "ningun punto"
+#define ARQ_MESH_TUNE_STEP  0.01f       // paso del ajuste fino (mm)
+#define ARQ_MESH_FIT_TOL    0.0005f     // mm: tolerancia para reconocer una malla guardada como 3x3
 
 // ---- Limites de seguridad (mm) ---------------------------------------------------------------------------------------------------
 #define ARQ_MESH_Z_MIN          (-2.00f)   // la Z absoluta nunca baja de aqui durante la medicion
@@ -59,8 +71,13 @@
 extern const float arq_mesh_step_mm[ARQ_MESH_STEPS];     // 1.00, 0.10, 0.05, 0.01
 
 // ---- Orden y coordenadas ---------------------------------------------------------------------------------------------------------
-uint8_t arq_mesh_seq_to_p(uint8_t seq);                   // seq (orden de medicion) -> indice p. Fuera de rango: 0xFF
-uint8_t arq_mesh_p_to_seq(uint8_t p);
+inline uint8_t arq_mesh_size(uint8_t n) { return n == ARQ_MESH_N_SMALL ? (uint8_t)ARQ_MESH_N_SMALL : (uint8_t)ARQ_MESH_N; }   // solo 3 o 5
+inline uint8_t arq_mesh_stride(uint8_t n) { return n == ARQ_MESH_N_SMALL ? 2 : 1; }
+inline uint8_t arq_mesh_points(uint8_t n) { return arq_mesh_size(n) * arq_mesh_size(n); }
+bool     arq_mesh_is_node(uint8_t p, uint8_t n);          // p se mide en una malla de n x n
+uint32_t arq_mesh_grid_mask(uint8_t n);                   // bit p = p es un nodo
+uint8_t arq_mesh_seq_to_p(uint8_t seq, uint8_t n = ARQ_MESH_N);   // seq (orden de medicion) -> indice p. Fuera de rango: 0xFF
+uint8_t arq_mesh_p_to_seq(uint8_t p, uint8_t n = ARQ_MESH_N);     // 0xFF si p no es un nodo
 inline uint8_t arq_mesh_ix(uint8_t p) { return p % ARQ_MESH_N; }
 inline uint8_t arq_mesh_iy(uint8_t p) { return p / ARQ_MESH_N; }
 
@@ -105,6 +122,8 @@ typedef enum {
   ARQ_MESH_E_EEPROM,       // la EEPROM no se pudo escribir/leer
   ARQ_MESH_E_APPLY,        // Marlin no activo la malla
   ARQ_MESH_E_Z_SYNC,       // la Z real de Marlin no coincide con la mostrada (orden perdida): hay que confirmar de nuevo
+  ARQ_MESH_E_REF,          // corrigiendo: primero hay que medir la referencia
+  ARQ_MESH_E_CENTER,       // el centro es la referencia: no admite ajuste fino
   ARQ_MESH_E_COUNT
 } arq_mesh_err_t;
 const char * arq_mesh_err_text(uint8_t err);               // texto corto en espanol
@@ -115,6 +134,15 @@ typedef struct {
   uint8_t  cur;                      // indice p del punto en curso
   uint8_t  step_idx;                 // 0..3 en arq_mesh_step_mm
   uint8_t  redo;                     // 1: se esta repitiendo un punto ya medido (al confirmar se vuelve a REVIEW si estaban todos)
+  uint8_t  n;                        // tamano de la medicion: 3 o 5
+  uint8_t  ref;                      // correccion de una malla guardada: punto de referencia
+  uint8_t  last_p;                   // ultimo punto confirmado (ARQ_MESH_NONE = ninguno)
+  bool     edit;                     // se esta corrigiendo una malla guardada
+  bool     ref_pending;              // edit: aun no se ha medido la referencia (no se puede ir a otro punto)
+  bool     jump;                     // el destino no es el siguiente en orden: se baja desde la altura inicial
+  uint32_t meas;                     // bit p = punto medido FISICAMENTE en esta sesion (en edit, los demas son reconstruidos)
+  float    ref_z;                    // edit: Z de la referencia sobre la que se reconstruyeron los puntos no medidos
+  float    base[ARQ_MESH_PTS];       // edit: correcciones guardadas de partida
   uint32_t done;                     // bit p = punto confirmado por el usuario
   float    z_now;                    // Z absoluta ordenada para el punto en curso
   float    z[ARQ_MESH_PTS];          // Z absoluta confirmada (valida solo si el bit esta puesto)
@@ -123,13 +151,18 @@ typedef struct {
 } arq_mesh_sess_t;
 
 void    arq_mesh_sess_reset(arq_mesh_sess_t *s);           // IDLE y sin datos
-bool    arq_mesh_begin(arq_mesh_sess_t *s);                // IDLE/DONE/ABORTED/ERROR -> PREP
-bool    arq_mesh_prep_done(arq_mesh_sess_t *s);            // PREP -> MOVING hacia el primer punto en orden de medicion
+bool    arq_mesh_begin(arq_mesh_sess_t *s, uint8_t n = ARQ_MESH_N);   // IDLE/DONE/ABORTED/ERROR -> PREP
+// Igual, para corregir una malla guardada (base = 25 correcciones validas; ref = nodo que se medira primero).
+bool    arq_mesh_begin_edit(arq_mesh_sess_t *s, uint8_t n, const float base[ARQ_MESH_PTS], uint8_t ref);
+bool    arq_mesh_prep_done(arq_mesh_sess_t *s);            // PREP -> MOVING hacia el primer punto (en edit, la referencia)
+// Z a la que se deja la boquilla al llegar al punto en curso (altura inicial si es un salto; si no, ultima + margen).
+float   arq_mesh_point_start_z(const arq_mesh_sess_t *s, float start_z);
 bool    arq_mesh_arrived(arq_mesh_sess_t *s, float start_z);   // MOVING -> ADJUST (z_now = start_z)
 bool    arq_mesh_select_step(arq_mesh_sess_t *s, uint8_t idx);
 bool    arq_mesh_jog(arq_mesh_sess_t *s, int8_t dir);      // ADJUST: mueve z_now un paso (con proteccion). true si cambio
 uint8_t arq_mesh_confirm(arq_mesh_sess_t *s, float z_abs); // ADJUST: registra el punto en curso; devuelve arq_mesh_err_t
 uint8_t arq_mesh_repeat(arq_mesh_sess_t *s, uint8_t p);    // ADJUST/REVIEW: re-mide p (queda PENDIENTE hasta confirmarlo)
+uint8_t arq_mesh_goto(arq_mesh_sess_t *s, uint8_t p);      // ADJUST/REVIEW: va a cualquier nodo, medido (lo repite) o pendiente
 void    arq_mesh_cancel(arq_mesh_sess_t *s);               // PREP/MOVING/ADJUST/REVIEW -> ABORTED y borra los datos
 void    arq_mesh_fail(arq_mesh_sess_t *s, uint8_t err);    // -> ERROR (borra los datos)
 bool    arq_mesh_finish(arq_mesh_sess_t *s);               // REVIEW -> DONE
@@ -141,6 +174,14 @@ bool    arq_mesh_is_active(const arq_mesh_sess_t *s);      // PREP, MOVING, ADJU
 // ---- Calculo, validacion y estadisticas ------------------------------------------------------------------------------------------
 // Correcciones (relativas al centro) a partir de las Z absolutas. Devuelve arq_mesh_err_t; out[p] solo se escribe si OK.
 uint8_t arq_mesh_corrections(const arq_mesh_sess_t *s, float out[ARQ_MESH_PTS]);
+// Valores que muestra el mapa mientras se corrige una malla (desviaciones respecto al centro, aunque falten puntos).
+void    arq_mesh_edit_view(const arq_mesh_sess_t *s, float out[ARQ_MESH_PTS]);
+
+// ---- 3x3 y ajuste fino ----------------------------------------------------------------------------------------------------------
+void    arq_mesh_expand3(float v[ARQ_MESH_PTS]);           // calcula los 16 puntos intermedios a partir de los 9 nodos
+bool    arq_mesh_is_3x3(const float v[ARQ_MESH_PTS]);      // los intermedios coinciden con el calculo (malla medida en 3x3)
+// Suma (dir > 0) o resta un paso de ajuste fino a la correccion guardada del nodo p. El centro (referencia) no se ajusta.
+uint8_t arq_mesh_tune(float v[ARQ_MESH_PTS], uint8_t n, uint8_t p, int8_t dir);
 
 typedef struct {
   float min, max, range, mean, sigma;    // sigma: desviacion tipica poblacional

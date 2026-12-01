@@ -133,14 +133,17 @@ int main(int argc, char **argv) {
   auto press = [&](int x, int y) { ev_count = 0; ev_last = -1; tap(x, y); return ev_last; };
   const int PXc = 272 + 99;
   { arq_mesh_sess_reset(&S); arq_mesh_view_model_t m = model(ARQ_MVP_IDLE, true); m.mask = 0x1FFFFFFu; screen_with(m); run();
-    CHECK(press(PXc, 52 + 128 + 46 + 22) == ARQ_MV_START, "IDLE: Iniciar medicion");
+    CHECK(press(272 + 48, 52 + 128 + 46 + 22) == ARQ_MV_START, "IDLE: Medir todo");
+    CHECK(press(272 + 150, 52 + 128 + 46 + 22) == ARQ_MV_EDIT, "IDLE: Corregir");
+    CHECK(press(480 - 10 - 112 - 6 + 28, 22) == ARQ_MV_SIZE3 && press(480 - 10 - 28, 22) == ARQ_MV_SIZE5, "IDLE: 3x3 / 5x5 en la cabecera");
     CHECK(press(272 + 20, 52 + 128 + 20) == ARQ_MV_TEMP_DEC, "IDLE: temperatura -");
     CHECK(press(272 + 198 - 20, 52 + 128 + 20) == ARQ_MV_TEMP_INC, "IDLE: temperatura +");
     CHECK(press(272 + 30, 290) == ARQ_MV_TOGGLE && press(272 + 99, 290) == ARQ_MV_SAVE && press(272 + 170, 290) == ARQ_MV_LOAD, "IDLE: Activar / Guardar / Cargar");
     CHECK(press(20, 22) == ARQ_MV_BACK, "IDLE: Atras");
     arq_mesh_view_model_t n = m; n.mesh_ok = false; n.mask = 0; arq_mesh_view_update(&n); run();
     CHECK(press(272 + 30, 290) == -1 && press(272 + 99, 290) == -1, "sin malla valida: Activar y Guardar deshabilitados");
-    CHECK(press(PXc, 52 + 128 + 46 + 22) == ARQ_MV_START, "sin malla valida: se puede iniciar");
+    CHECK(press(272 + 48, 52 + 128 + 46 + 22) == ARQ_MV_START, "sin malla valida: se puede iniciar");
+    CHECK(press(272 + 150, 52 + 128 + 46 + 22) == -1, "sin malla valida: Corregir deshabilitado");
   }
   { arq_mesh_sess_reset(&S); arq_mesh_begin(&S); arq_mesh_prep_done(&S); arq_mesh_arrived(&S, 1.0f);
     arq_mesh_view_model_t m = model(ARQ_MVP_ADJUST, false); m.count = 0; m.can_repeat = false; screen_with(m); run();
@@ -193,10 +196,64 @@ int main(int argc, char **argv) {
     dump("mesh_10_final");
   }
 
+  // ---- 7) Rejilla 3x3, ajuste fino, correccion e "Ir a un punto" --------------------------------------------------------------
+  { // mapa 3x3: celdas grandes; cada toque devuelve el nodo (indice 5x5)
+    arq_mesh_sess_reset(&S); arq_mesh_view_model_t m = model(ARQ_MVP_IDLE, true); m.n = 3; m.size_sel = 3; m.mask = arq_mesh_grid_mask(3);
+    memset(m.val, 0, sizeof m.val); m.val[0] = -0.20f; m.val[2] = -0.08f; m.val[4] = 0.04f; m.val[10] = -0.10f; m.val[14] = 0.08f; m.val[20] = 0.02f; m.val[22] = 0.16f; m.val[24] = 0.24f;
+    arq_mesh_expand3(m.val); screen_with(m); dump("mesh_11_guardada_3x3");
+    bool ok = true;
+    for (int row = 0; row < 3; ++row) for (int col = 0; col < 3; ++col) {
+      const int p = (row * 2) * 5 + col * 2, cx = 6 + 6 + col * 83 + 39, cy = 52 + 6 + (2 - row) * 83 + 39;
+      ev_count = 0; hit_last = -2; tap(cx, cy);
+      if (ev_count != 1 || ev_last != ARQ_MV_MAP || hit_last != p) { ok = false; printf("   3x3: celda %d,%d -> indice %d (esperado %d)\n", col, row, hit_last, p); }
+    }
+    CHECK(ok, "3x3: los 9 toques devuelven el nodo correcto");
+  }
+  { // ajuste fino
+    arq_mesh_sess_reset(&S); for (uint8_t q = 0; q < 25; ++q) { S.z[q] = terrain(q); S.done |= 1UL << q; }
+    float c[25]; arq_mesh_corrections(&S, c);
+    arq_mesh_view_model_t m = model(ARQ_MVP_TUNE, true); m.n = 5; m.mask = 0x1FFFFFFu; memcpy(m.val, c, sizeof c); m.sel = 18; m.dirty = true; screen_with(m); dump("mesh_12_ajuste_fino");
+    CHECK(press(272 + 48, 52 + 80 + 24) == ARQ_MV_TUNE_DEC && press(272 + 150, 52 + 80 + 24) == ARQ_MV_TUNE_INC, "AJUSTE FINO: -0.01 / +0.01");
+    CHECK(press(PXc, 52 + 80 + 86 + 20) == ARQ_MV_EDIT, "AJUSTE FINO: Medir desde aqui");
+    CHECK(press(272 + 48, 290) == ARQ_MV_SAVE && press(272 + 150, 290) == ARQ_MV_TUNE_DONE, "AJUSTE FINO: Guardar / Listo");
+    ev_count = 0; hit_last = -2; tap(6 + 6 + 23, 52 + 6 + 23); CHECK(ev_last == ARQ_MV_MAP && hit_last == 20, "AJUSTE FINO: el mapa permite elegir otro punto");
+    arq_mesh_view_model_t k = m; k.sel = ARQ_MESH_CENTER; k.dirty = false; arq_mesh_view_update(&k); dump("mesh_13_ajuste_centro");
+    CHECK(press(272 + 48, 52 + 80 + 24) == -1 && press(272 + 150, 52 + 80 + 24) == -1, "AJUSTE FINO: el centro no se ajusta");
+    CHECK(press(272 + 48, 290) == -1, "AJUSTE FINO: sin cambios, Guardar deshabilitado");
+    arq_mesh_view_model_t d = model(ARQ_MVP_IDLE, true); d.n = 5; d.size_sel = 5; d.mask = 0x1FFFFFFu; memcpy(d.val, c, sizeof c); d.dirty = true; arq_mesh_view_update(&d); dump("mesh_14_sin_guardar");
+  }
+  { // medicion: ir a un punto pendiente
+    arq_mesh_sess_reset(&S); arq_mesh_begin(&S, 3); arq_mesh_prep_done(&S); arq_mesh_arrived(&S, 1.0f);
+    arq_mesh_confirm(&S, 0.10f); arq_mesh_arrived(&S, 0.7f); arq_mesh_confirm(&S, 0.08f); arq_mesh_arrived(&S, 0.68f); S.z_now = 0.31f;
+    arq_mesh_view_model_t m = model(ARQ_MVP_ADJUST, false); m.n = 3; m.sel = 12; screen_with(m); dump("mesh_15_ir_a_punto_3x3");
+    CHECK(press(272 + 40, 52 + 80 + 44 + 23 + 91) == ARQ_MV_REPEAT, "ADJUST: con un pendiente elegido el boton 'Ir a' responde");
+    arq_mesh_view_model_t z = m; z.count = 0; z.can_repeat = false; z.sel = 0xFF; arq_mesh_view_update(&z); run();
+    CHECK(press(272 + 40, 52 + 80 + 44 + 23 + 91) == -1, "ADJUST: sin eleccion ni medidos, deshabilitado");
+    arq_mesh_view_model_t r = m; r.ref_pending = true; r.edit = true; r.cur = 12; r.sel = 0xFF; r.count = 0; r.can_repeat = false; r.mask = arq_mesh_grid_mask(3); r.rel = true; memset(r.val, 0, sizeof r.val); arq_mesh_view_update(&r); dump("mesh_16_referencia");
+    CHECK(press(272 + 40, 52 + 80 + 44 + 23 + 91) == -1, "ADJUST: midiendo la referencia no se puede ir a otro punto");
+  }
+  { // revision al corregir una malla guardada
+    float base[25]; for (int q = 0; q < 25; ++q) base[q] = terrain(q) - terrain(12);
+    arq_mesh_sess_reset(&S); arq_mesh_begin_edit(&S, 5, base, 12); arq_mesh_prep_done(&S); arq_mesh_arrived(&S, 1.0f); arq_mesh_confirm(&S, 0.05f);
+    arq_mesh_goto(&S, 18); arq_mesh_arrived(&S, 1.0f); arq_mesh_confirm(&S, 0.05f + 0.06f);
+    float c[25]; CHECK(S.st == ARQ_MESH_REVIEW && arq_mesh_corrections(&S, c) == ARQ_MESH_OK, "correccion lista para revisar");
+    arq_mesh_view_model_t m = model(ARQ_MVP_REVIEW, true); m.n = 5; m.edit = true; m.meas = S.meas; m.mask = 0x1FFFFFFu; memcpy(m.val, c, sizeof c); m.sel = 7; screen_with(m); dump("mesh_17_corrigiendo");
+    CHECK(press(PXc, 52 + 128 + 48 + 15) == ARQ_MV_REPEAT && press(PXc, 52 + 128 + 20) == ARQ_MV_SAVE, "CORRIGIENDO: Medir punto / Guardar");
+    { // al elegir otro punto el rotulo del boton se vuelve a pintar (mismo bufer de texto)
+      static uint16_t a[198 * 38];
+      auto grab = [&](uint16_t *dst) { for (int y = 0; y < 38; ++y) memcpy(dst + y * 198, fb + (52 + 128 + 48 + y) * ARQ_W + 272, 198 * 2); };
+      arq_mesh_view_model_t n = m; n.sel = 0xFF; arq_mesh_view_update(&n); run(); grab(a);
+      n.sel = 24; arq_mesh_view_update(&n); run(); static uint16_t b2[198 * 38]; grab(b2);
+      CHECK(memcmp(a, b2, sizeof a) != 0, "CORRIGIENDO: el rotulo cambia de 'Elegir punto' a 'Medir P25'");
+    }
+    int r, g, b; const int cx = 6 + 6 + 3 * 50 + 1, cy = 52 + 6 + (4 - 3) * 50 + 23; rgb(cx, cy, &r, &g, &b);
+    CHECK(g > r + 20 && g > b + 10, "el punto medido de nuevo lleva borde verde (R %d G %d B %d)", r, g, b);
+  }
+
   // ---- 6) Memoria: pico por fase y ausencia de fugas ---------------------------------------------------------------------------------------
   { uint32_t peak = 0;
-    for (int ph = ARQ_MVP_IDLE; ph <= ARQ_MVP_RESULT; ++ph) {
-      arq_mesh_sess_reset(&S); arq_mesh_view_model_t m = model(ph, ph == ARQ_MVP_IDLE || ph == ARQ_MVP_REVIEW || ph == ARQ_MVP_RESULT); m.mask = m.rel ? 0x1FFFFFFu : 0; m.prep = 1;
+    for (int ph = ARQ_MVP_IDLE; ph <= ARQ_MVP_TUNE; ++ph) {
+      arq_mesh_sess_reset(&S); arq_mesh_view_model_t m = model(ph, ph == ARQ_MVP_IDLE || ph == ARQ_MVP_REVIEW || ph == ARQ_MVP_RESULT || ph == ARQ_MVP_TUNE); m.mask = m.rel ? 0x1FFFFFFu : 0; m.prep = 1; m.sel = ph == ARQ_MVP_TUNE ? 3 : 0xFF;
       screen_with(m); run();
       printf("[mem] fase %d: %u B usados, mayor bloque libre %u B\n", ph, (unsigned)used(), (unsigned)biggest());
       if (used() > peak) peak = used();
@@ -207,7 +264,7 @@ int main(int argc, char **argv) {
       arq_mesh_sess_reset(&S);
       arq_mesh_view_model_t m = model(ARQ_MVP_IDLE, true); m.mask = 0x1FFFFFFu;
       screen_with(m);
-      for (int ph = ARQ_MVP_PREP; ph <= ARQ_MVP_RESULT; ++ph) { m.phase = ph; m.rel = ph == ARQ_MVP_REVIEW || ph == ARQ_MVP_RESULT; m.prep = 1 + (i % 3); arq_mesh_view_update(&m); }
+      for (int ph = ARQ_MVP_PREP; ph <= ARQ_MVP_TUNE; ++ph) { m.phase = ph; m.rel = ph == ARQ_MVP_REVIEW || ph == ARQ_MVP_RESULT || ph == ARQ_MVP_TUNE; m.prep = 1 + (i % 3); m.n = (i & 1) ? 3 : 5; m.sel = ph == ARQ_MVP_TUNE ? 2 : 0xFF; arq_mesh_view_update(&m); }
       m.phase = ARQ_MVP_IDLE; arq_mesh_view_update(&m);
       lv_obj_t *t = new_screen(); (void)t; arq_mesh_view_forget();      // como arq_mesh_clear(): se libera la pantalla
     }

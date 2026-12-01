@@ -29,9 +29,10 @@
 #define CY1     (ARQ_H - ARQ_MARGIN)
 #define MAP_X   6
 #define MAP_PAD 6
-#define CELL    46
+#define CELL    46                      // celda en 5x5 (en 3x3 las celdas crecen hasta llenar el mismo mapa)
 #define CGAP    4
 #define MAP_SZ  (MAP_PAD * 2 + CELL * ARQ_MESH_N + CGAP * (ARQ_MESH_N - 1))   // 258
+static inline lv_coord_t cell_size(uint8_t n) { const uint8_t k = arq_mesh_size(n); return (MAP_SZ - 2 * MAP_PAD - (k - 1) * CGAP) / k; }   // 46 / 79
 #define PX      (MAP_X + MAP_SZ + ARQ_GAP)                                       // 272
 #define PW      (ARQ_W - ARQ_MARGIN - PX)                                        // 198
 #define DEG     "\xC2\xB0"
@@ -49,14 +50,15 @@ static struct {
   arq_mesh_view_model_t M;                // copia del ultimo modelo
   // widgets con texto dinamico
   lv_obj_t *card, *toggle, *start, *save, *rep, *conf, *up, *dn, *step[ARQ_MESH_STEPS], *tmid, *tdec, *tinc, *cancel;
+  lv_obj_t *edit, *s3, *s5, *fdec, *finc, *hint;
   arq_list_row_t rows[4];
   char t1[28], t2[24], t3[40], t4[16];
 } V;
 
 void arq_mesh_view_forget() { memset(&V, 0, sizeof(V)); V.built = -1; }
 
-// ---- Mapa de 25 celdas (un solo objeto) ----------------------------------------------------------------------------------------------
-static lv_style_t cell_st;
+// ---- Mapa de 9 o 25 celdas (un solo objeto) ----------------------------------------------------------------------------------------------
+static lv_style_t cell_st, meas_st;
 static bool cell_ready;
 
 static void text_size(lv_point_t *sz, const char *t, const lv_style_t *st) {
@@ -92,7 +94,11 @@ static bool map_design(lv_obj_t *o, const lv_area_t *mask_in, lv_design_mode_t m
   lv_area_t clip;
   if (!lv_area_intersect(&clip, mask_in, &a)) return true;
   const lv_area_t *mask = &clip;
-  if (!cell_ready) { lv_style_copy(&cell_st, arq_style_panel()); cell_st.body.radius = 6; cell_st.body.border.width = 0; cell_ready = true; }
+  if (!cell_ready) {
+    lv_style_copy(&cell_st, arq_style_panel()); cell_st.body.radius = 6; cell_st.body.border.width = 0;
+    lv_style_copy(&meas_st, arq_style_focus()); meas_st.body.radius = 6; meas_st.body.border.color = ARQ_COL_GREEN;   // medido de nuevo
+    cell_ready = true;
+  }
   lv_draw_rect(&a, mask, arq_style_panel(), LV_OPA_COVER);
 
   const arq_mesh_view_model_t &m = V.M;
@@ -101,16 +107,19 @@ static bool map_design(lv_obj_t *o, const lv_area_t *mask_in, lv_design_mode_t m
   if (m.rel) { arq_mesh_stats_t st; arq_mesh_stats(m.val, m.mask, &st); const float lo = st.min < 0 ? -st.min : st.min, hi = st.max < 0 ? -st.max : st.max; limit = lo > hi ? lo : hi; if (limit < 0.10f) limit = 0.10f; }
 
   char txt[12];
+  const uint8_t k = arq_mesh_size(m.n), stride = arq_mesh_stride(m.n);
+  const lv_coord_t sz = cell_size(m.n);
   for (uint8_t p = 0; p < ARQ_MESH_PTS; ++p) {
-    const uint8_t ix = arq_mesh_ix(p), iy = arq_mesh_iy(p);
-    const lv_coord_t cx = a.x1 + MAP_PAD + ix * (CELL + CGAP), cy = a.y1 + MAP_PAD + (ARQ_MESH_N - 1 - iy) * (CELL + CGAP);   // Y crece hacia atras: delante abajo
-    const lv_area_t c = { cx, cy, (lv_coord_t)(cx + CELL - 1), (lv_coord_t)(cy + CELL - 1) };
+    if (!arq_mesh_is_node(p, m.n)) continue;
+    const uint8_t ix = arq_mesh_ix(p) / stride, iy = arq_mesh_iy(p) / stride;
+    const lv_coord_t cx = a.x1 + MAP_PAD + ix * (sz + CGAP), cy = a.y1 + MAP_PAD + (k - 1 - iy) * (sz + CGAP);   // Y crece hacia atras: delante abajo
+    const lv_area_t c = { cx, cy, (lv_coord_t)(cx + sz - 1), (lv_coord_t)(cy + sz - 1) };
     const bool done = m.mask & (1UL << p), cur = active && p == m.cur;
     const lv_style_t *ts = arq_style_text(ARQ_TEXT_BODY);
     if (cur) {                                                // en curso: azul, con la Z actual
       cell_st.body.main_color = cell_st.body.grad_color = ARQ_COL_BLUE_DK;
       if (m.phase == ARQ_MVP_ADJUST) arq_mesh_fmt_z(txt, sizeof txt, m.z_now);          // la Z solo se muestra cuando se puede ajustar
-      else snprintf(txt, sizeof txt, "%u", (unsigned)(arq_mesh_p_to_seq(p) + 1));       // mientras la boquilla se desplaza: numero de orden
+      else snprintf(txt, sizeof txt, "%u", (unsigned)(arq_mesh_p_to_seq(p, m.n) + 1));  // mientras la boquilla se desplaza: numero de orden
     }
     else if (done) {
       if (m.rel) { cell_st.body.main_color = cell_st.body.grad_color = dev_color(arq_mesh_norm(m.val[p], limit)); arq_mesh_fmt_dev(txt, sizeof txt, m.val[p]); }
@@ -118,12 +127,13 @@ static bool map_design(lv_obj_t *o, const lv_area_t *mask_in, lv_design_mode_t m
     }
     else {                                                    // pendiente: numero de orden de medicion
       cell_st.body.main_color = cell_st.body.grad_color = ARQ_COL_BG;
-      snprintf(txt, sizeof txt, "%u", (unsigned)(arq_mesh_p_to_seq(p) + 1));
+      snprintf(txt, sizeof txt, "%u", (unsigned)(arq_mesh_p_to_seq(p, m.n) + 1));
       ts = arq_style_text(ARQ_TEXT_MUTED);
     }
     lv_draw_rect(&c, mask, &cell_st, LV_OPA_COVER);
     draw_text_c(mask, c, txt, ts);
-    if (m.sel == p) lv_draw_rect(&c, mask, arq_style_focus(), LV_OPA_COVER);          // seleccionada para repetir: anillo azul
+    if (m.edit && !cur && (m.meas & (1UL << p))) lv_draw_rect(&c, mask, &meas_st, LV_OPA_COVER);
+    if (m.sel == p) lv_draw_rect(&c, mask, arq_style_focus(), LV_OPA_COVER);          // elegida: anillo azul
   }
   return true;
 }
@@ -135,9 +145,10 @@ int8_t arq_mesh_view_hit() {
   lv_area_t a; lv_obj_get_coords(V.map, &a);
   const int x = pt.x - a.x1 - MAP_PAD + CGAP / 2, y = pt.y - a.y1 - MAP_PAD + CGAP / 2;
   if (x < 0 || y < 0) return -1;
-  const int col = x / (CELL + CGAP), row = y / (CELL + CGAP);
-  if (col >= ARQ_MESH_N || row >= ARQ_MESH_N) return -1;
-  return (int8_t)((ARQ_MESH_N - 1 - row) * ARQ_MESH_N + col);
+  const uint8_t k = arq_mesh_size(V.M.n), stride = arq_mesh_stride(V.M.n);
+  const int pitch = cell_size(V.M.n) + CGAP, col = x / pitch, row = y / pitch;
+  if (col >= k || row >= k) return -1;
+  return (int8_t)((k - 1 - row) * stride * ARQ_MESH_N + col * stride);
 }
 
 // ---- Panel derecho -------------------------------------------------------------------------------------------------------------------
@@ -145,6 +156,7 @@ static void panel_clear() {
   for (uint8_t i = 0; i < V.npw; ++i) if (V.pw[i]) lv_obj_del(V.pw[i]);
   memset(V.pw, 0, sizeof(V.pw)); V.npw = 0;
   V.card = V.toggle = V.start = V.save = V.rep = V.conf = V.up = V.dn = V.tmid = V.tdec = V.tinc = V.cancel = nullptr;
+  V.edit = V.s3 = V.s5 = V.fdec = V.finc = V.hint = nullptr;
   for (uint8_t i = 0; i < ARQ_MESH_STEPS; ++i) V.step[i] = nullptr;
 }
 static lv_obj_t * keep(lv_obj_t *o) { if (o && V.npw < PW_MAX) V.pw[V.npw++] = o; return o; }
@@ -163,11 +175,32 @@ static void build_idle() {
   V.tmid = card(PX + 50, ty, PW - 100, 40, ARQ_LAYOUT_BUTTON);
   arq_card_set_title(V.tmid, V.t1, ARQ_TEXT_BODY);
   V.tinc = btn(PX + PW - 46, ty, 46, 40, &arq_icon_plus, nullptr, ARQ_BTN_SECONDARY, ARQ_MV_TEMP_INC);
-  V.start = btn(PX, ty + 46, PW, 44, nullptr, "Iniciar medici\xC3\xB3n", ARQ_BTN_PRIMARY, ARQ_MV_START);
+  const lv_coord_t hw = (PW - 4) / 2;
+  V.start = btn(PX, ty + 46, hw, 44, nullptr, "Medir todo", ARQ_BTN_PRIMARY, ARQ_MV_START);
+  V.edit = btn(PX + hw + 4, ty + 46, PW - hw - 4, 44, nullptr, "Corregir", ARQ_BTN_SECONDARY, ARQ_MV_EDIT);
+  V.s3 = btn(ARQ_W - ARQ_MARGIN - 2 * 56 - 6, 4, 56, 36, nullptr, "3x3", ARQ_BTN_SECONDARY, ARQ_MV_SIZE3);   // en la cabecera
+  V.s5 = btn(ARQ_W - ARQ_MARGIN - 56, 4, 56, 36, nullptr, "5x5", ARQ_BTN_SECONDARY, ARQ_MV_SIZE5);
   const lv_coord_t by = ty + 46 + 48, bw = (PW - 8) / 3, bh = CY1 - by;
   V.toggle = btn(PX, by, bw, bh, nullptr, "Activar", ARQ_BTN_SECONDARY, ARQ_MV_TOGGLE);
   V.save = btn(PX + bw + 4, by, bw, bh, nullptr, "Guardar", ARQ_BTN_SECONDARY, ARQ_MV_SAVE);
   btn(PX + 2 * (bw + 4), by, PW - 2 * (bw + 4), bh, nullptr, "Cargar", ARQ_BTN_SECONDARY, ARQ_MV_LOAD);
+}
+
+static void build_tune() {                // un punto de la malla guardada: ajuste fino sin medir
+  V.card = keep(arq_card_create(V.scr, PX, CY0, PW, 76, ARQ_LAYOUT_PICK, ARQ_BTN_SECONDARY, nullptr, 0));
+  arq_card_set_icon(V.card, &arq_icon_level, ARQ_TINT_ACCENT);
+  arq_card_set_title(V.card, V.t3, ARQ_TEXT_MUTED);
+  arq_card_set_value(V.card, V.t1, ARQ_TEXT_NUM_L);
+  arq_card_set_value2(V.card, "mm");
+  const lv_coord_t hw = (PW - 4) / 2, y = CY0 + 80;
+  V.fdec = btn(PX, y, hw, 48, nullptr, "-0.01", ARQ_BTN_SECONDARY, ARQ_MV_TUNE_DEC);
+  V.finc = btn(PX + hw + 4, y, PW - hw - 4, 48, nullptr, "+0.01", ARQ_BTN_SECONDARY, ARQ_MV_TUNE_INC);
+  V.hint = card(PX, y + 52, PW, 30, ARQ_LAYOUT_BUTTON);
+  arq_card_set_title(V.hint, V.t2, ARQ_TEXT_MUTED);
+  V.edit = btn(PX, y + 86, PW, 40, nullptr, "Medir desde aqu\xC3\xAD", ARQ_BTN_SECONDARY, ARQ_MV_EDIT);
+  const lv_coord_t by = y + 130;
+  V.save = btn(PX, by, hw, CY1 - by, nullptr, "Guardar", ARQ_BTN_SECONDARY, ARQ_MV_SAVE);
+  btn(PX + hw + 4, by, PW - hw - 4, CY1 - by, nullptr, "Listo", ARQ_BTN_PRIMARY, ARQ_MV_TUNE_DONE);
 }
 
 static void build_prep() {                // PREP y MOVING
@@ -221,10 +254,19 @@ static void fill_rows(const arq_mesh_view_model_t &m) {
   static const char *const lab[4] = { "M\xC3\xA1ximo", "M\xC3\xADnimo", "Rango", "Desv. t\xC3\xADp." };
   for (uint8_t i = 0; i < 4; ++i) { V.rows[i].label = lab[i]; V.rows[i].dot = ARQ_TINT_AUTO; }
   if (!st.n || !m.rel) { for (uint8_t i = 0; i < 4; ++i) snprintf(V.rows[i].v1, sizeof(V.rows[i].v1), "--"); return; }
-  arq_mesh_fmt_dev(V.rows[0].v1, sizeof(V.rows[0].v1), st.max); snprintf(V.rows[0].v2, sizeof(V.rows[0].v2), "P%u", (unsigned)(st.imax + 1));
-  arq_mesh_fmt_dev(V.rows[1].v1, sizeof(V.rows[1].v1), st.min); snprintf(V.rows[1].v2, sizeof(V.rows[1].v2), "P%u", (unsigned)(st.imin + 1));
+  arq_mesh_fmt_dev(V.rows[0].v1, sizeof(V.rows[0].v1), st.max); snprintf(V.rows[0].v2, sizeof(V.rows[0].v2), "P%u", (unsigned)(arq_mesh_p_to_seq(st.imax, m.n) + 1));
+  arq_mesh_fmt_dev(V.rows[1].v1, sizeof(V.rows[1].v1), st.min); snprintf(V.rows[1].v2, sizeof(V.rows[1].v2), "P%u", (unsigned)(arq_mesh_p_to_seq(st.imin, m.n) + 1));
   arq_mesh_fmt_z(V.rows[2].v1, sizeof(V.rows[2].v1), st.range); snprintf(V.rows[2].v2, sizeof(V.rows[2].v2), "mm");
   arq_mesh_fmt_z(V.rows[3].v1, sizeof(V.rows[3].v1), st.sigma); snprintf(V.rows[3].v2, sizeof(V.rows[3].v2), "mm");
+}
+
+static unsigned num(const arq_mesh_view_model_t &m, uint8_t p) { return (unsigned)(arq_mesh_p_to_seq(p, m.n) + 1); }   // numero de punto como en el mapa
+static bool sel_valid(const arq_mesh_view_model_t &m) { return arq_mesh_is_node(m.sel, m.n) && !m.ref_pending; }
+
+static void point_title(const arq_mesh_view_model_t &m) {
+  if (m.ref_pending)  snprintf(V.t3, sizeof(V.t3), "Referencia P%u", num(m, m.cur));
+  else if (m.edit)    snprintf(V.t3, sizeof(V.t3), "Corrigiendo P%u", num(m, m.cur));
+  else                snprintf(V.t3, sizeof(V.t3), "P%u   %u/%u", num(m, m.cur), (unsigned)m.count, (unsigned)arq_mesh_points(m.n));
 }
 
 static void fill_texts(const arq_mesh_view_model_t &m) {
@@ -232,7 +274,12 @@ static void fill_texts(const arq_mesh_view_model_t &m) {
     case ARQ_MVP_IDLE:
       fill_rows(m);
       snprintf(V.t1, sizeof(V.t1), "%d" DEG "C", (int)m.bed_set);
-      snprintf(V.t3, sizeof(V.t3), "%s", m.mesh_ok ? (m.leveling_on ? "Malla activa" : "Malla inactiva") : "Sin malla v\xC3\xA1lida");
+      snprintf(V.t3, sizeof(V.t3), "%s", !m.mesh_ok ? "Sin malla v\xC3\xA1lida" : m.dirty ? "Cambios sin guardar" : m.leveling_on ? "Malla activa" : "Malla inactiva");
+      break;
+    case ARQ_MVP_TUNE:
+      snprintf(V.t3, sizeof(V.t3), "Punto P%u%s", num(m, m.sel), m.dirty ? " *" : "");
+      arq_mesh_fmt_dev(V.t1, sizeof(V.t1), arq_mesh_is_node(m.sel, m.n) ? m.val[m.sel] : 0.0f);
+      snprintf(V.t2, sizeof(V.t2), "%s", m.sel == ARQ_MESH_CENTER ? "Centro: referencia" : "+ boquilla m\xC3\xA1s alta");
       break;
     case ARQ_MVP_PREP: {
       static const char *const ph[] = { "Preparando", "Calentando cama", "Estabilizando", "Homing", "Terminando" };
@@ -242,16 +289,22 @@ static void fill_texts(const arq_mesh_view_model_t &m) {
       else { snprintf(V.t1, sizeof(V.t1), "..."); snprintf(V.t2, sizeof(V.t2), "No toques la m\xC3\xA1quina"); }
     } break;
     case ARQ_MVP_MOVING:
-      snprintf(V.t3, sizeof(V.t3), "Punto %u de %u", (unsigned)(m.count + 1 > ARQ_MESH_PTS ? ARQ_MESH_PTS : m.count + 1), (unsigned)ARQ_MESH_PTS);
+      point_title(m);
       snprintf(V.t1, sizeof(V.t1), "..."); snprintf(V.t2, sizeof(V.t2), "Moviendo la boquilla");
       break;
     case ARQ_MVP_ADJUST:
-      snprintf(V.t3, sizeof(V.t3), "Punto %u de %u", (unsigned)(m.count + 1 > ARQ_MESH_PTS ? ARQ_MESH_PTS : m.count + 1), (unsigned)ARQ_MESH_PTS);
+      point_title(m);
       arq_mesh_fmt_z(V.t1, sizeof(V.t1), m.z_now);
+      if (!sel_valid(m)) snprintf(V.t4, sizeof(V.t4), "Repetir");
+      else snprintf(V.t4, sizeof(V.t4), "%s P%u", (m.mask & (1UL << m.sel)) ? "Repetir" : "Ir a", num(m, m.sel));
       break;
     case ARQ_MVP_REVIEW:
       fill_rows(m);
-      snprintf(V.t3, sizeof(V.t3), "%s", m.rel ? "25/25  Revisa" : "Revisa la medici\xC3\xB3n");
+      if (!m.rel)      snprintf(V.t3, sizeof(V.t3), "Revisa la medici\xC3\xB3n");
+      else if (m.edit) snprintf(V.t3, sizeof(V.t3), "Toca un punto");
+      else             snprintf(V.t3, sizeof(V.t3), "%u/%u  Revisa", (unsigned)arq_mesh_points(m.n), (unsigned)arq_mesh_points(m.n));
+      if (sel_valid(m)) snprintf(V.t4, sizeof(V.t4), "Medir P%u", num(m, m.sel));
+      else snprintf(V.t4, sizeof(V.t4), "%s", m.edit ? "Elegir punto" : "Repetir punto");
       break;
     default:
       snprintf(V.t3, sizeof(V.t3), "%s", m.msg_kind == ARQ_MV_MSG_OK ? "Listo" : m.msg_kind == ARQ_MV_MSG_ERR ? "Error" : "Aviso");
@@ -262,7 +315,10 @@ static void fill_texts(const arq_mesh_view_model_t &m) {
 static void apply_dynamic(const arq_mesh_view_model_t &m) {
   switch (m.phase) {
     case ARQ_MVP_IDLE:
-      arq_card_set_title(V.card, V.t3, m.mesh_ok ? (m.leveling_on ? ARQ_TEXT_OK : ARQ_TEXT_WARN) : ARQ_TEXT_MUTED);
+      arq_card_set_title(V.card, V.t3, m.mesh_ok ? (m.leveling_on && !m.dirty ? ARQ_TEXT_OK : ARQ_TEXT_WARN) : ARQ_TEXT_MUTED);
+      arq_card_set_kind(V.s3, m.size_sel == ARQ_MESH_N_SMALL ? ARQ_BTN_PRIMARY : ARQ_BTN_SECONDARY);
+      arq_card_set_kind(V.s5, m.size_sel == ARQ_MESH_N_SMALL ? ARQ_BTN_SECONDARY : ARQ_BTN_PRIMARY);
+      arq_card_set_disabled(V.edit, !m.mesh_ok);
       arq_card_set_title(V.toggle, m.leveling_on ? "Desact." : "Activar", ARQ_TEXT_BODY);
       arq_card_set_disabled(V.toggle, !m.mesh_ok);
       arq_card_set_disabled(V.save, !m.mesh_ok);
@@ -276,13 +332,21 @@ static void apply_dynamic(const arq_mesh_view_model_t &m) {
       for (uint8_t i = 0; i < ARQ_MESH_STEPS; ++i) arq_card_set_kind(V.step[i], i == m.step_idx ? ARQ_BTN_PRIMARY : ARQ_BTN_SECONDARY);
       arq_card_set_disabled(V.up, m.busy); arq_card_set_disabled(V.dn, m.busy);
       arq_card_set_disabled(V.conf, m.busy);
-      arq_card_set_disabled(V.rep, !m.can_repeat || m.busy);
-      arq_card_refresh(V.card);
+      arq_card_set_title(V.rep, V.t4, ARQ_TEXT_BODY);
+      arq_card_set_disabled(V.rep, !(sel_valid(m) || (m.can_repeat && !m.ref_pending)) || m.busy);
+      arq_card_refresh(V.card); arq_card_refresh(V.rep);                    // el rotulo cambia dentro del mismo bufer
+      break;
+    case ARQ_MVP_TUNE:
+      arq_card_set_disabled(V.fdec, m.busy || m.sel == ARQ_MESH_CENTER);
+      arq_card_set_disabled(V.finc, m.busy || m.sel == ARQ_MESH_CENTER);
+      arq_card_set_disabled(V.save, !m.dirty);
+      arq_card_refresh(V.card); arq_card_refresh(V.hint);
       break;
     case ARQ_MVP_REVIEW:
       arq_card_set_disabled(V.save, !m.rel || m.busy);
+      arq_card_set_title(V.rep, V.t4, ARQ_TEXT_BODY);
       arq_card_set_disabled(V.rep, m.busy);
-      arq_card_refresh(V.card);
+      arq_card_refresh(V.card); arq_card_refresh(V.rep);
       break;
     default: arq_card_refresh(V.card); break;
   }
@@ -312,6 +376,7 @@ void arq_mesh_view_update(const arq_mesh_view_model_t *m) {
       case ARQ_MVP_MOVING: build_prep(); break;
       case ARQ_MVP_ADJUST: build_adjust(); break;
       case ARQ_MVP_REVIEW: build_review(); break;
+      case ARQ_MVP_TUNE:   build_tune(); break;
       default:             build_result(); break;
     }
     V.built = (int8_t)m->phase;

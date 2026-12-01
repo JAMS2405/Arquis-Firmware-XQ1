@@ -61,6 +61,8 @@ static arq_mesh_sess_t sess;
 static bool     inited, move_sent, home_sent, lift_sent, end_lift_sent, bed_changed, prev_leveling, restore_feed;
 static uint8_t  prep;
 static int16_t  bed_sel = ARQ_MESH_BED_DEFAULT, prev_bed;
+static uint8_t  size_sel;           // 0 = automatico (el de la malla guardada); 3 o 5 si lo eligio el usuario
+static bool     dirty;              // cambios de la malla sin guardar en la EEPROM
 static millis_t t_mark, soak_end;
 static float    prev_feed, start_z_now;
 static arq_mesh_area_t area;
@@ -84,6 +86,12 @@ static bool printing() {
 }
 
 static bool busy() { return queue.has_commands_queued() || planner.has_blocks_queued(); }
+
+// El asistente trabaja SIEMPRE en coordenadas de maquina (las de current_position y de la malla). Los G1 se interpretan en coordenadas
+// logicas: con un home offset (M206, p. ej. el offset Z guardado desde Babystep) hay que convertir al escribir la orden.
+static float gx(const float v) { return LOGICAL_X_POSITION(v); }
+static float gy(const float v) { return LOGICAL_Y_POSITION(v); }
+static float gz(const float v) { return LOGICAL_Z_POSITION(v); }
 
 // Inyecta G-code por la cola normal. Solo si no hay otra orden pendiente (queue.inject() sobrescribe la anterior).
 static bool inj(const char *cmd) {
@@ -138,7 +146,7 @@ static void cleanup_poll() {
   if (busy()) return;
   if (!end_lift_sent) {
     if (all_axes_homed() && current_position.z < ARQ_MESH_SAFE_Z) {
-      char b[24], z[10]; arq_mesh_fmt_z(z, sizeof z, ARQ_MESH_SAFE_Z);
+      char b[24], z[10]; arq_mesh_fmt_z(z, sizeof z, gz(ARQ_MESH_SAFE_Z));
       snprintf(b, sizeof b, "G1 Z%s F600", z);
       if (!inj(b)) return;
     }
@@ -174,11 +182,8 @@ uint8_t arq_mesh_ctl_can_start() {
   return ARQ_MESH_OK;
 }
 
-uint8_t arq_mesh_ctl_start(int16_t bed_temp) {
-  const uint8_t e = arq_mesh_ctl_can_start();
-  if (e) return e;
-  if (bed_temp < 0 || bed_temp > arq_mesh_ctl_bed_max()) return ARQ_MESH_E_TEMP;
-  if (!arq_mesh_begin(&sess)) return ARQ_MESH_E_STATE;
+// Parte comun del arranque, con la sesion ya en PREP.
+static void start_machine(const int16_t bed_temp) {
   prev_leveling = planner.leveling_active;
   prev_feed = feedrate_mm_s; restore_feed = true;
   #if HAS_HEATED_BED
@@ -192,6 +197,46 @@ uint8_t arq_mesh_ctl_start(int16_t bed_temp) {
   move_sent = home_sent = lift_sent = end_lift_sent = false;
   t_mark = millis();
   prep = ARQ_PP_HEAT;
+}
+
+static uint8_t stored_status(float *vals = nullptr);
+static uint8_t size_for(const float *v, const bool ok);
+
+uint8_t arq_mesh_ctl_start(int16_t bed_temp) {
+  const uint8_t e = arq_mesh_ctl_can_start();
+  if (e) return e;
+  if (bed_temp < 0 || bed_temp > arq_mesh_ctl_bed_max()) return ARQ_MESH_E_TEMP;
+  float v[ARQ_MESH_PTS];
+  const bool ok = stored_status(v) == ARQ_MESH_OK;
+  if (!arq_mesh_begin(&sess, size_for(v, ok))) return ARQ_MESH_E_STATE;
+  start_machine(bed_temp);
+  return ARQ_MESH_OK;
+}
+
+// Rejilla con la que se muestra y se corrige la malla guardada: 3x3 solo si esta elegido 3x3 Y la malla es compatible. Asi nunca se
+// recalculan (ni se pierden) puntos intermedios de una malla 5x5 con detalle propio.
+static uint8_t view_size(const float *v, const bool ok) {
+  return (ok && size_for(v, ok) == ARQ_MESH_N_SMALL && arq_mesh_is_3x3(v)) ? (uint8_t)ARQ_MESH_N_SMALL : (uint8_t)ARQ_MESH_N;
+}
+
+uint8_t arq_mesh_ctl_start_edit(int16_t bed_temp, uint8_t ref) {
+  uint8_t e = arq_mesh_ctl_can_start();
+  if (e) return e;
+  if (bed_temp < 0 || bed_temp > arq_mesh_ctl_bed_max()) return ARQ_MESH_E_TEMP;
+  float v[ARQ_MESH_PTS];
+  e = stored_status(v);
+  if (e) return e;                                                   // solo se corrige una malla guardada y valida
+  const uint8_t n = view_size(v, true);
+  if (!arq_mesh_is_node(ref, n)) return ARQ_MESH_E_BAD_POINT;
+  if (!arq_mesh_begin_edit(&sess, n, v, ref)) return ARQ_MESH_E_STATE;
+  start_machine(bed_temp);
+  return ARQ_MESH_OK;
+}
+
+uint8_t arq_mesh_ctl_set_size(uint8_t n) {
+  ensure_init();
+  if (arq_mesh_ctl_session_active()) return ARQ_MESH_E_STATE;
+  size_sel = arq_mesh_size(n);
   return ARQ_MESH_OK;
 }
 
@@ -199,11 +244,11 @@ uint8_t arq_mesh_ctl_start(int16_t bed_temp) {
 static bool send_move_to_point() {
   float x, y;
   arq_mesh_point_xy(&area, sess.cur, &x, &y);
-  start_z_now = arq_mesh_start_z(sess.have_last, sess.last_z, ARQ_MESH_START_Z);
+  start_z_now = arq_mesh_point_start_z(&sess, ARQ_MESH_START_Z);
   float travel = ARQ_MESH_TRAVEL_Z;
   if (current_position.z > travel) travel = current_position.z;       // nunca se baja a la altura de desplazamiento
   char tz[10], xs[10], ys[10], sz[10], b[64];
-  arq_mesh_fmt_z(tz, sizeof tz, travel); arq_mesh_fmt_z(xs, sizeof xs, x); arq_mesh_fmt_z(ys, sizeof ys, y); arq_mesh_fmt_z(sz, sizeof sz, start_z_now);
+  arq_mesh_fmt_z(tz, sizeof tz, gz(travel)); arq_mesh_fmt_z(xs, sizeof xs, gx(x)); arq_mesh_fmt_z(ys, sizeof ys, gy(y)); arq_mesh_fmt_z(sz, sizeof sz, gz(start_z_now));
   const int n = snprintf(b, sizeof b, "G1 Z%s F600\nG1 X%s Y%s F%d\nG1 Z%s F300", tz, xs, ys, (int)(XY_PROBE_FEEDRATE), sz);
   if (n <= 0 || n >= (int)sizeof b) return false;                      // no cabe en el bufer de inyeccion de Marlin (64 B): no se envia nada
   return inj(b);
@@ -263,7 +308,7 @@ void arq_mesh_ctl_poll() {
 
     case ARQ_MESH_REVIEW:
       if (!lift_sent && !busy() && all_axes_homed() && current_position.z < ARQ_MESH_TRAVEL_Z) {
-        char b[24], z[10]; arq_mesh_fmt_z(z, sizeof z, ARQ_MESH_TRAVEL_Z);
+        char b[24], z[10]; arq_mesh_fmt_z(z, sizeof z, gz(ARQ_MESH_TRAVEL_Z));
         snprintf(b, sizeof b, "G1 Z%s F600", z);
         if (inj(b)) lift_sent = true;
       }
@@ -279,7 +324,7 @@ bool arq_mesh_ctl_jog(int8_t dir) {
   if (sess.st != ARQ_MESH_ADJUST || busy()) return false;
   const float n = arq_mesh_step_z(sess.z_now, dir, arq_mesh_step_mm[sess.step_idx < ARQ_MESH_STEPS ? sess.step_idx : 1]);
   if (!(n == n) || n == sess.z_now) return false;
-  char z[10], b[24]; arq_mesh_fmt_z(z, sizeof z, n);
+  char z[10], b[24]; arq_mesh_fmt_z(z, sizeof z, gz(n));
   snprintf(b, sizeof b, "G1 Z%s F300", z);
   if (!inj(b)) return false;
   return arq_mesh_jog(&sess, dir);
@@ -296,9 +341,9 @@ uint8_t arq_mesh_ctl_confirm() {
   return r;
 }
 
-uint8_t arq_mesh_ctl_repeat(uint8_t p) {
+uint8_t arq_mesh_ctl_goto(uint8_t p) {
   ensure_init();
-  const uint8_t r = arq_mesh_repeat(&sess, p);
+  const uint8_t r = arq_mesh_goto(&sess, p);
   if (r == ARQ_MESH_OK) { move_sent = false; lift_sent = false; }
   return r;
 }
@@ -324,12 +369,25 @@ static void stored_values(float out[ARQ_MESH_PTS]) {
   for (uint8_t iy = 0; iy < ARQ_MESH_N; ++iy) for (uint8_t ix = 0; ix < ARQ_MESH_N; ++ix) out[iy * ARQ_MESH_N + ix] = bedlevel.z_values[ix][iy];
 }
 
-static uint8_t stored_status(float *vals = nullptr) {
+static uint8_t stored_status(float *vals) {
   float v[ARQ_MESH_PTS];
   stored_values(v);
   if (vals) memcpy(vals, v, sizeof v);
   area_update();
   return arq_mesh_check_stored(v, bedlevel.grid_start.x, bedlevel.grid_start.y, bedlevel.grid_spacing.x, bedlevel.grid_spacing.y, &area);
+}
+
+// Tamano elegido; en automatico, 3 si la malla guardada es una 3x3 (y no esta toda a cero, que valdria para ambas).
+static uint8_t size_for(const float *v, const bool ok) {
+  if (size_sel) return size_sel;
+  if (ok && arq_mesh_is_3x3(v)) for (uint8_t p = 0; p < ARQ_MESH_PTS; ++p) if (v[p] != 0.0f) return ARQ_MESH_N_SMALL;
+  return ARQ_MESH_N;
+}
+
+// Escribe 25 valores en la malla de Marlin conservando el estado de la compensacion (se apaga mientras se cambia).
+static void write_values(const float v[ARQ_MESH_PTS]) {
+  for (uint8_t iy = 0; iy < ARQ_MESH_N; ++iy) for (uint8_t ix = 0; ix < ARQ_MESH_N; ++ix) bedlevel.z_values[ix][iy] = v[iy * ARQ_MESH_N + ix];
+  bedlevel.refresh_bed_level();
 }
 
 // ENTREGA ATOMICA de la malla a Marlin. Es el UNICO sitio que escribe en bedlevel. Todo se valida ANTES de la primera escritura;
@@ -356,8 +414,7 @@ uint8_t arq_mesh_ctl_commit() {
   sp.set(arq_mesh_spacing_x(&area), arq_mesh_spacing_y(&area));
   st.set(area.x_min, area.y_min);
   bedlevel.set_grid(sp, st);
-  for (uint8_t iy = 0; iy < ARQ_MESH_N; ++iy) for (uint8_t ix = 0; ix < ARQ_MESH_N; ++ix) bedlevel.z_values[ix][iy] = c[iy * ARQ_MESH_N + ix];
-  bedlevel.refresh_bed_level();
+  write_values(c);
 
   e = stored_status();
   if (e == ARQ_MESH_OK) {
@@ -372,6 +429,8 @@ uint8_t arq_mesh_ctl_commit() {
     return e;
   }
   prev_leveling = true;                                              // la compensacion ya esta activa: al terminar no hay que restaurar nada distinto
+  size_sel = sess.n;
+  dirty = true;                                                      // hasta que M500 se confirme
   arq_mesh_finish(&sess);
   cleanup_begin(false);
   return ARQ_MESH_OK;
@@ -386,6 +445,7 @@ uint8_t arq_mesh_ctl_save() {
     if (e) return e;                                                 // no se guarda una malla inexistente, incompleta o inconsistente
     if (!settings.save()) return ARQ_MESH_E_EEPROM;
     if (!settings.validate()) return ARQ_MESH_E_EEPROM;              // relectura y comprobacion de CRC
+    dirty = false;
     return ARQ_MESH_OK;
   #else
     return ARQ_MESH_E_EEPROM;
@@ -400,6 +460,8 @@ uint8_t arq_mesh_ctl_load() {
     // settings.load() reinicia TODOS los ajustes si la EEPROM no es valida: se comprueba antes con validate() (solo lectura).
     if (!settings.validate()) return ARQ_MESH_E_EEPROM;
     if (!settings.load()) return ARQ_MESH_E_EEPROM;
+    dirty = false;
+    size_sel = 0;                                                    // el tamano vuelve a deducirse de la malla leida
     const uint8_t e = stored_status();
     if (e) return e;                                                 // malla ausente o inconsistente: no se activa
     set_bed_leveling_enabled(true);
@@ -407,6 +469,27 @@ uint8_t arq_mesh_ctl_load() {
   #else
     return ARQ_MESH_E_EEPROM;
   #endif
+}
+
+uint8_t arq_mesh_ctl_tune(uint8_t p, int8_t dir) {
+  ensure_init();
+  if (printing()) return ARQ_MESH_E_PRINTING;
+  if (g29_in_progress) return ARQ_MESH_E_G29_BUSY;
+  if (arq_mesh_ctl_session_active() || busy()) return ARQ_MESH_E_STATE;
+  float v[ARQ_MESH_PTS];
+  uint8_t e = stored_status(v);
+  if (e) return e;
+  const uint8_t n = view_size(v, true), chosen = size_for(v, true);
+  e = arq_mesh_tune(v, n, p, dir);
+  if (e) return e;
+  planner.synchronize();
+  const bool was_on = planner.leveling_active;
+  set_bed_leveling_enabled(false);
+  write_values(v);
+  if (was_on) set_bed_leveling_enabled(true);
+  size_sel = chosen;                                                 // la vista no cambia de rejilla al ajustar
+  dirty = true;
+  return ARQ_MESH_OK;
 }
 
 uint8_t arq_mesh_ctl_set_leveling(bool on) {
@@ -441,18 +524,28 @@ void arq_mesh_ctl_info(arq_mesh_info_t *o) {
   float stored[ARQ_MESH_PTS];
   o->mesh_err = stored_status(stored);
   o->mesh_ok = (o->mesh_err == ARQ_MESH_OK);
+  o->size_sel = size_for(stored, o->mesh_ok);
+  o->dirty = dirty && o->mesh_ok;
+  o->last_p = ARQ_MESH_NONE;
+  o->ref = ARQ_MESH_CENTER;
 
   if (arq_mesh_is_active(&sess)) {
-    o->mask = sess.done;
+    o->n = sess.n; o->edit = sess.edit; o->ref_pending = sess.ref_pending; o->ref = sess.ref; o->last_p = sess.last_p; o->meas = sess.meas;
+    o->mask = sess.done & arq_mesh_grid_mask(sess.n);
+    if (sess.edit && sess.ref_pending) o->mask = arq_mesh_grid_mask(sess.n);
     if (sess.st == ARQ_MESH_REVIEW) {
       float c[ARQ_MESH_PTS];
       const uint8_t e = arq_mesh_corrections(&sess, c);
       if (e == ARQ_MESH_OK) { memcpy(o->val, c, sizeof c); o->rel = true; }
       else { memcpy(o->val, sess.z, sizeof o->val); o->err = e; }       // p. ej. desviacion excesiva: se muestran las Z absolutas y el error
     }
+    else if (sess.edit) { arq_mesh_edit_view(&sess, o->val); o->rel = true; }   // corrigiendo: desviaciones, no alturas reconstruidas
     else memcpy(o->val, sess.z, sizeof o->val);
   }
-  else if (o->mesh_ok) { memcpy(o->val, stored, sizeof stored); o->mask = 0x1FFFFFFUL; o->rel = true; }
+  else {
+    o->n = o->mesh_ok ? view_size(stored, true) : o->size_sel;         // sin malla: el mapa muestra lo que se va a medir
+    if (o->mesh_ok) { memcpy(o->val, stored, sizeof stored); o->mask = arq_mesh_grid_mask(o->n); o->rel = true; }
+  }
 }
 
 #endif // HAS_TFT_LVGL_UI && ARQUIS_UI && AUTO_BED_LEVELING_BILINEAR && PROBE_MANUALLY

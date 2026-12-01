@@ -8,3 +8,9 @@ extern int16_t feedrate_percentage;
 inline bool all_axes_homed() { return false; }   // motion.h real
 struct soft_endstops_stub { bool _enabled, _loose; }; extern soft_endstops_stub soft_endstop;
 #define SET_SOFT_ENDSTOP_LOOSE(loose) (soft_endstop._loose = loose)   // motion.h real (con HAS_SOFTWARE_ENDSTOPS)
+// motion.h real: LOGICAL_*_POSITION(v) = v + workspace_offset (home offset M206 + G92)
+extern xyze_stub home_offset;
+#define LOGICAL_X_POSITION(v) ((v) + home_offset.x)
+#define LOGICAL_Y_POSITION(v) ((v) + home_offset.y)
+#define LOGICAL_Z_POSITION(v) ((v) + home_offset.z)
+void set_home_offset(const AxisEnum axis, const float v);   // motion.h real: M206

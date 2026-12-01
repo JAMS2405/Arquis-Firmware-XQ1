@@ -5,6 +5,15 @@ Estado: **implementado, probado en PC (lógica, interpolación real de Marlin, v
 ## 1. Qué hace
 Mide 25 puntos con el método de la hoja de papel desde la TS35 (menú **Herramientas → Malla 5x5**), genera una malla bilineal en Marlin, la guarda en la EEPROM y Marlin compensa Z en todos los movimientos XY (también al imprimir) sin tocar el G-code ni el slicer. No hay BLTouch, sonda ni sensor. No se usa nivelación con motores Dual Z.
 
+## 1b. Tamaños y corrección por punto (2026-11-30)
+**Estado: compilado y probado en PC (lógica, controlador sobre un Marlin simulado y pantalla simulada con LVGL real). Sin probar en la impresora.** Donde el resto del documento dice «25 puntos», en 3x3 son 9.
+
+* **3x3 o 5x5** (barra superior). Marlin guarda siempre 5x5 (`GRID_MAX_POINTS` no cambia, la EEPROM tampoco). En 3x3 se miden filas y columnas 0, 2 y 4 y los otros 16 puntos son la media de sus vecinos: la interpolación bilineal resultante es la misma que la de una 3x3. Al leer una malla guardada se reconoce como 3x3 si los intermedios coinciden (tolerancia 0,0005 mm). Una 5x5 con detalle propio nunca se recalcula: se muestra y se corrige en 5x5 aunque esté elegido 3x3.
+* **Ir a cualquier punto** durante la medición, medido o pendiente. Tras confirmar sigue por el siguiente pendiente en orden (los saltados se piden al dar la vuelta). En un salto la boquilla baja desde la altura inicial (1 mm), no desde «última + 0,6» ni desde la altura guardada.
+* **Corregir una malla guardada:** se mide una referencia R (por defecto el centro) y las alturas de los demás se reconstruyen como `Z(R) − c(R) + c(p)`; después se miden solo los puntos elegidos. Repetir R arrastra los reconstruidos. Usar como R un punto de confianza y medir el centro corrige un centro mal medido.
+* **Ajuste fino** de ±0,01 mm sobre la malla guardada (equivale a `M421 Q`); el centro no se ajusta. Queda sin guardar hasta pulsar *Guardar*.
+* **Corregido: `M206`.** El asistente ordenaba `G1` en coordenadas lógicas y comparaba con la Z de máquina: con un offset Z guardado abortaba con «La Z real no coincide». Ahora convierte cada orden con `LOGICAL_*_POSITION`; las mediciones y la malla son de máquina.
+
 ## 2. Arquitectura
 ```
  TS35 (LVGL 6.1.1-MKS)

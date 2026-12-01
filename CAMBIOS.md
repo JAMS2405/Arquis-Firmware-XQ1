@@ -266,3 +266,25 @@ Rama `claude/pensive-cray-ib96kb`, sobre `fdff0cd`. Código en `0bae5fc`; solo c
 - **Filamento** durante la impresion usa `M600` (encolado; lo ejecuta `loop()`): aparca, **descarga solo**, pide insertar, carga, purga y reanuda. Empieza cuando termina la orden que se este ejecutando. Sin impresion en marcha abre la pantalla manual de siempre.
 
 **Estado:** compila (`mks_robin_nano_v3_1_usb_flash_drive_msc`: Flash 89,3 %, 424 444 B; RAM 59,6 %, 78 120 B). Pausa y cambio de filamento probados en PC con las funciones reales sobre hardware y toques simulados. **Sin probar en la impresora todavia.**
+
+## Malla de cama: 3x3 o 5x5 y correccion por punto (2026-11-30)
+- **Corregido:** con un offset Z guardado (`M206 Z`) el asistente de malla abortaba con «La Z real no coincide» (`arquis_mesh.cpp`).
+- **3x3 o 5x5** a elegir en la barra superior. Marlin sigue guardando 5x5 (la EEPROM no cambia).
+- **Ir a cualquier punto** durante la medicion (saltar y volver).
+- **Corregir** una malla guardada: referencia + solo los puntos elegidos. **Ajuste fino** de +-0,01 mm por punto.
+- La tarjeta de Herramientas pasa a llamarse **Malla cama**. Detalle: `docs/arquis/MALLA_5x5.md` (1b) y `MANUAL_DE_USO.md` (5.3).
+- Pruebas: `tests/mesh` (nueva prueba del controlador sobre un Marlin simulado). `tests/machines/test_profiles.py` deja de exigir que `arquis_mesh*.cpp` no cambien. Cabeceras de `check_marlin_api.sh` completadas (faltaba `babystep.h` desde el offset Z).
+
+**Estado:** compila (Flash 90,2 %, 428 500 B; RAM 59,8 %, 78 368 B; +4 056 B de Flash). **Sin probar en la impresora.**
+
+## Offset Z: correcciones (2026-11-30)
+Revision del "Offset Z permanente". Fallos reproducidos en el PC con el codigo real (`tests/zoffset`):
+- **Limite de Z:** un `M206 Z` mayor que la primera capa se recortaba en la Z 0 de maquina (offset 0,30 y capa 0,20: la primera capa quedaba 0,10 alta y la segunda subia solo 0,10). Ahora el limite sigue a la Z logica 0 mientras haya offset positivo, con tope `ARQUIS_ZOFFSET_MAX_BELOW` = 2 mm (`motion.cpp`, `Configuration_adv.h`). Sin offset o con offset negativo, igual que Marlin.
+- **Ajuste perdido:** si un dialogo (pausa / M600) interrumpia Babystep, o la interfaz cambiaba de pantalla sin pulsar atras, no se guardaba.
+- **Ajuste revertido:** si la impresion terminaba con Babystep abierto, al salir se deshacia incluso lo ya guardado (quedaba `M206 Z0`). Ahora los pasos se cuentan toque a toque y se guarda al salir por cualquier camino.
+- La pantalla guarda como maximo 2 mm hacia abajo (antes 5) y 5 mm hacia arriba.
+- *Nivelar cama* (`G1 Z0`) ahora llega tambien a la altura con el offset aplicado.
+
+> **ANTES de imprimir con esta version:** un `M206 Z` ya guardado puede no haber tenido todo su efecto (se recortaba) y ahora si lo tendra. Si es positivo y no estas seguro de el: `M206 Z0`, `M500`, y vuelve a ajustarlo con Babystep en la primera capa.
+
+**Estado:** compila (Flash 90,2 %, 428 580 B; RAM 59,8 %, 78 364 B). **Sin probar en la impresora.**

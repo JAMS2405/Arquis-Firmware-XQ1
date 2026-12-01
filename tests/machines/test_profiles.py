@@ -93,8 +93,9 @@ def unchanged(path):
     r = subprocess.run(["git", "-C", str(ROOT), "diff", "--quiet", BASE, "--", path]); return r.returncode == 0
 for p in ("Marlin/src/module/stepper.cpp", "Marlin/src/module/stepper.h", "Marlin/src/module/planner.cpp", "Marlin/src/module/planner.h",
           "Marlin/src/module/endstops.cpp", "Marlin/src/module/endstops.h", "Marlin/src/module/stepper/indirection.h",
-          "Marlin/src/gcode/feature/input_shaping/M593.cpp", "Marlin/src/feature/bedlevel", "Marlin/src/lcd/extui/mks_ui/arquis_mesh.cpp",
-          "Marlin/src/lcd/extui/mks_ui/arquis_mesh_logic.cpp", "Marlin/src/lcd/extui/mks_ui/arquis_pid.cpp", "Marlin/src/lcd/extui/mks_ui/arquis_perf.cpp",
+          # arquis_mesh*.cpp salieron de esta lista el 2026-11-30: malla 3x3/5x5 y correccion por punto (se prueban en tests/mesh).
+          "Marlin/src/gcode/feature/input_shaping/M593.cpp", "Marlin/src/feature/bedlevel",
+          "Marlin/src/lcd/extui/mks_ui/arquis_pid.cpp", "Marlin/src/lcd/extui/mks_ui/arquis_perf.cpp",
           "Marlin/src/lcd/extui/mks_ui/wifi_module.cpp", "Marlin/src/module/temperature.cpp"):
     check(unchanged(p), "sin cambios respecto a %s: %s" % (BASE[:7], p))
 ini = (ROOT / "ini/arquis.ini").read_text(encoding="utf-8"); f4 = (ROOT / "ini/stm32f4.ini").read_text(encoding="utf-8")

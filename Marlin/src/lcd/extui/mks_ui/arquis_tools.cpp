@@ -154,7 +154,7 @@ void arq_tools_draw() {
   grid_tools.add(T_HOME, &arq_icon_home, "Home");
   #if ENABLED(AUTO_BED_LEVELING_BILINEAR)
     #if ARQ_HAS_MESH
-      grid_tools.add(T_LEVEL_AUTO, &arq_icon_level, "Malla 5x5");     // nivelacion manual con papel (sin sonda)
+      grid_tools.add(T_LEVEL_AUTO, &arq_icon_level, "Malla cama");    // nivelacion manual con papel (sin sonda), 3x3 o 5x5
     #else
       grid_tools.add(T_LEVEL_AUTO, &arq_icon_level, "Nivel. auto");
     #endif
@@ -364,13 +364,17 @@ static float     babystep_dist = 0.01f;
 static uint8_t   has_adjust_z;
 
 // ---- Offset Z PERMANENTE --------------------------------------------------------------------------------------------------
-// La nivelacion 5x5 es relativa al centro y no hay sonda (no existe M851): el desfase global de Z es el home offset (M206 Z),
+// La nivelacion de la malla es relativa al centro y no hay sonda (no existe M851): el desfase global de Z es el home offset (M206 Z),
 // que Marlin ya guarda en la EEPROM. Al salir de esta pantalla, el babystep acumulado se convierte en M206 Z (y M500), asi se
 // aplica en todas las impresiones sin repetirlo. Convencion: babystep + = boquilla sube = home_offset.z baja; el offset que se
 // muestra es -home_offset.z (negativo = mas cerca de la cama, como el "Z-offset" de otras impresoras).
-static constexpr float ARQ_ZOFF_MAX = 5.0f;       // |offset Z| maximo aceptado (mm)
-static int16_t   baby_base;                       // babystep total (desde G28) al entrar en la pantalla
-static bool      zoff_pending;                    // guardado en EEPROM pero aun NO aplicado en vivo (impresion en curso)
+// El limite de Z de Marlin acompana a este offset hasta ARQUIS_ZOFFSET_MAX_BELOW (ver apply_motion_limits en motion.cpp).
+static constexpr float ARQ_ZOFF_MAX_DOWN = ARQUIS_ZOFFSET_MAX_BELOW,   // home_offset.z maximo (boquilla mas abajo)
+                       ARQ_ZOFF_MAX_UP   = 5.0f;                       // home_offset.z minimo, en negativo (boquilla mas arriba)
+// Pasos de babystep Z dados en la pantalla y aun sin guardar. Se cuentan toque a toque: no dependen de babystep.axis_total, que
+// vuelve a cero con G28 o al aplicar un offset pendiente, ni de que la pantalla se redibuje tras un dialogo.
+static int16_t   zoff_steps;
+static bool      zoff_pending;                   // guardado en EEPROM pero aun NO aplicado en vivo (impresion en curso)
 static float     zoff_pending_val;                // home_offset.z pendiente
 
 static bool zoff_busy() { return printJobOngoing() || printingIsPaused() || planner.has_blocks_queued(); }
@@ -399,20 +403,28 @@ static void zoff_apply_live(const float v) {
 
 // Convierte el babystep Z de esta sesion en offset permanente. Devuelve true si cambio el offset.
 static bool zoff_commit() {
-  const int16_t steps = baby_total_z() - baby_base;
-  if (!steps) return false;
-  float nv = zoff_current() - steps * planner.mm_per_step[Z_AXIS];
-  nv = nv > ARQ_ZOFF_MAX ? ARQ_ZOFF_MAX : nv < -ARQ_ZOFF_MAX ? -ARQ_ZOFF_MAX : nv;
+  if (!zoff_steps) return false;
+  float nv = zoff_current() - zoff_steps * planner.mm_per_step[Z_AXIS];
+  nv = nv > ARQ_ZOFF_MAX_DOWN ? ARQ_ZOFF_MAX_DOWN : nv < -ARQ_ZOFF_MAX_UP ? -ARQ_ZOFF_MAX_UP : nv;
   nv = roundf(nv * 1000.0f) / 1000.0f;
   if (zoff_busy()) { zoff_pending = true; zoff_pending_val = nv; }   // en impresion: el babystep sigue activo; se aplica al terminar
   else zoff_apply_live(nv);
   zoff_save();
-  baby_base = baby_total_z();
+  zoff_steps = 0;
   return true;
 }
 
-// Fin de impresion: aplica el offset pendiente (la EEPROM ya lo tiene). Se llama desde GUI_RefreshPage.
+// Guarda lo ajustado en la pantalla (boton Atras, o cualquier otra forma de salir de ella).
+static void zoff_finish() {
+  if (has_adjust_z != 1) return;
+  if (!zoff_commit()) zoff_save();          // sin cambio en Z: guarda igual (X/Y), conservando un offset pendiente
+  has_adjust_z = 0;
+}
+
+// Se llama desde GUI_RefreshPage. (1) Si la interfaz dejo la pantalla Babystep sin pulsar Atras, guarda el ajuste; con un dialogo
+// encima espera, porque al cerrarlo se vuelve a ella. (2) Fin de impresion: aplica el offset pendiente (la EEPROM ya lo tiene).
 void arq_baby_poll() {
+  if (!b_scr && disp_state != DIALOG_UI) zoff_finish();
   if (!zoff_pending || zoff_busy()) return;
   zoff_apply_live(zoff_pending_val);
   zoff_save();
@@ -424,8 +436,8 @@ void arq_baby_refresh() {
   memset(&m, 0, sizeof(m));
   const int d = (int)(100 * babystep_dist);
   m.step = d == 1 ? 0 : d == 5 ? 1 : 2;
-  // offset Z total = el guardado + el babystep de esta sesion (aun sin guardar)
-  const float shown = -zoff_current() + (baby_total_z() - baby_base) * planner.mm_per_step[Z_AXIS];
+  // offset Z total = el guardado + el babystep de la pantalla aun sin guardar
+  const float shown = -zoff_current() + zoff_steps * planner.mm_per_step[Z_AXIS];
   m.z_off_um = (int32_t)(shown * 1000.0f + (shown >= 0 ? 0.5f : -0.5f));
   arq_move_update(&m);
 }
@@ -434,10 +446,7 @@ static void baby_cb(lv_obj_t *obj, lv_event_t event) {
   if (event != LV_EVENT_RELEASED) return;
   const int id = obj->mks_obj_id;
   if (id == ARQ_MID_BACK) {
-    if (has_adjust_z == 1) {
-      if (!zoff_commit()) zoff_save();      // sin cambio en Z: guarda igual (X/Y), conservando un offset pendiente
-      has_adjust_z = 0;
-    }
+    zoff_finish();
     goto_previous_ui();
     return;
   }
@@ -454,7 +463,9 @@ static void baby_cb(lv_obj_t *obj, lv_event_t event) {
       default: return;
     }
     sprintf_P(baby_buf, PSTR("M290 %c%s"), axis, dtostrf(d, 1, 3, str_1));
+    const int16_t before = baby_total_z();
     gcode.process_subcommands_now(F(baby_buf));                      // misma llamada que draw_baby_stepping.cpp
+    zoff_steps += baby_total_z() - before;                           // lo que Marlin hizo de verdad (nada si falta el Home)
     has_adjust_z = 1;
   }
   arq_baby_refresh();
@@ -462,7 +473,6 @@ static void baby_cb(lv_obj_t *obj, lv_event_t event) {
 
 void arq_baby_draw() {
   b_scr = lv_screen_create(BABYSTEP_UI, "");
-  baby_base = baby_total_z();
   arq_screen_apply(b_scr);
   arq_move_build(b_scr, baby_cb, true);
   arq_baby_refresh();

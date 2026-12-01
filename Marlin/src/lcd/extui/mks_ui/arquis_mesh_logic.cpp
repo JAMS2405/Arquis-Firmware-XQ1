@@ -31,16 +31,28 @@ const float arq_mesh_step_mm[ARQ_MESH_STEPS] = { 1.00f, 0.10f, 0.05f, 0.01f };
 static inline bool finite_f(float v) { return v == v && v - v == 0; }     // ni NaN ni infinito (tambien con -ffast-math no se usa isfinite)
 
 // ---- Orden y coordenadas ---------------------------------------------------------------------------------------------------------
-uint8_t arq_mesh_seq_to_p(uint8_t seq) {
-  if (seq >= ARQ_MESH_PTS) return 0xFF;
-  const uint8_t row = seq / ARQ_MESH_N, col = seq % ARQ_MESH_N;
-  return row * ARQ_MESH_N + ((row & 1) ? (ARQ_MESH_N - 1 - col) : col);
+bool arq_mesh_is_node(uint8_t p, uint8_t n) {
+  const uint8_t st = arq_mesh_stride(n);
+  return p < ARQ_MESH_PTS && !(arq_mesh_ix(p) % st) && !(arq_mesh_iy(p) % st);
 }
 
-uint8_t arq_mesh_p_to_seq(uint8_t p) {
-  if (p >= ARQ_MESH_PTS) return 0xFF;
-  const uint8_t row = p / ARQ_MESH_N, col = p % ARQ_MESH_N;
-  return row * ARQ_MESH_N + ((row & 1) ? (ARQ_MESH_N - 1 - col) : col);
+uint32_t arq_mesh_grid_mask(uint8_t n) {
+  uint32_t m = 0;
+  for (uint8_t p = 0; p < ARQ_MESH_PTS; ++p) if (arq_mesh_is_node(p, n)) m |= 1UL << p;
+  return m;
+}
+
+uint8_t arq_mesh_seq_to_p(uint8_t seq, uint8_t n) {
+  const uint8_t k = arq_mesh_size(n), st = arq_mesh_stride(n);
+  if (seq >= k * k) return 0xFF;
+  const uint8_t row = seq / k, col = seq % k;
+  return row * st * ARQ_MESH_N + ((row & 1) ? (k - 1 - col) : col) * st;
+}
+
+uint8_t arq_mesh_p_to_seq(uint8_t p, uint8_t n) {
+  if (!arq_mesh_is_node(p, n)) return 0xFF;
+  const uint8_t k = arq_mesh_size(n), st = arq_mesh_stride(n), row = arq_mesh_iy(p) / st, col = arq_mesh_ix(p) / st;
+  return row * k + ((row & 1) ? (k - 1 - col) : col);
 }
 
 bool arq_mesh_area_ok(const arq_mesh_area_t *a) {
@@ -97,7 +109,9 @@ const char * arq_mesh_err_text(uint8_t err) {
     "G29 manual en curso (env\xC3\xAD" "a G29 A)",
     "Error de EEPROM",
     "Marlin no activ\xC3\xB3 la malla",
-    "La Z real no coincide: revisa y confirma de nuevo"
+    "La Z real no coincide: revisa y confirma de nuevo",
+    "Mide primero el punto de referencia",
+    "El centro es la referencia: la altura general se ajusta con Babystep"
   };
   return err < ARQ_MESH_E_COUNT ? t[err] : t[ARQ_MESH_E_STATE];
 }
@@ -107,44 +121,68 @@ void arq_mesh_sess_reset(arq_mesh_sess_t *s) {
   memset(s, 0, sizeof(*s));
   s->st = ARQ_MESH_IDLE;
   s->step_idx = 1;                       // 0,10 mm por defecto
-  for (uint8_t i = 0; i < ARQ_MESH_PTS; ++i) s->z[i] = 0.0f;
+  s->n = ARQ_MESH_N;
+  s->ref = ARQ_MESH_CENTER;
+  s->last_p = ARQ_MESH_NONE;
+  for (uint8_t i = 0; i < ARQ_MESH_PTS; ++i) s->z[i] = s->base[i] = 0.0f;
 }
 
 bool arq_mesh_is_active(const arq_mesh_sess_t *s) {
   return s->st == ARQ_MESH_PREP || s->st == ARQ_MESH_MOVING || s->st == ARQ_MESH_ADJUST || s->st == ARQ_MESH_REVIEW;
 }
 
-bool arq_mesh_begin(arq_mesh_sess_t *s) {
+bool arq_mesh_begin(arq_mesh_sess_t *s, uint8_t n) {
   if (arq_mesh_is_active(s)) return false;
   const uint8_t step = s->step_idx < ARQ_MESH_STEPS ? s->step_idx : 1;   // el paso elegido se conserva entre sesiones
   arq_mesh_sess_reset(s);
   s->step_idx = step;
+  s->n = arq_mesh_size(n);
   s->st = ARQ_MESH_PREP;
   return true;
 }
 
+bool arq_mesh_begin_edit(arq_mesh_sess_t *s, uint8_t n, const float base[ARQ_MESH_PTS], uint8_t ref) {
+  if (!base || !arq_mesh_is_node(ref, n)) return false;
+  for (uint8_t p = 0; p < ARQ_MESH_PTS; ++p) if (!finite_f(base[p])) return false;
+  if (!arq_mesh_begin(s, n)) return false;
+  s->edit = s->ref_pending = true;
+  s->ref = ref;
+  memcpy(s->base, base, sizeof(s->base));
+  return true;
+}
+
 uint8_t arq_mesh_count(const arq_mesh_sess_t *s) {
+  const uint32_t m = s->done & arq_mesh_grid_mask(s->n);
   uint8_t n = 0;
-  for (uint8_t p = 0; p < ARQ_MESH_PTS; ++p) if (s->done & (1UL << p)) ++n;
+  for (uint8_t p = 0; p < ARQ_MESH_PTS; ++p) if (m & (1UL << p)) ++n;
   return n;
 }
-uint8_t arq_mesh_percent(const arq_mesh_sess_t *s) { return (uint8_t)(arq_mesh_count(s) * 100 / ARQ_MESH_PTS); }
+uint8_t arq_mesh_percent(const arq_mesh_sess_t *s) { return (uint8_t)(arq_mesh_count(s) * 100 / arq_mesh_points(s->n)); }
 
-int8_t arq_mesh_next_pending(const arq_mesh_sess_t *s) {
-  for (uint8_t q = 0; q < ARQ_MESH_PTS; ++q) {
-    const uint8_t p = arq_mesh_seq_to_p(q);
+// Primer nodo pendiente a partir de la posicion 'from' del orden de medicion (da la vuelta al llegar al final).
+static int8_t pending_from(const arq_mesh_sess_t *s, uint8_t from) {
+  const uint8_t total = arq_mesh_points(s->n);
+  for (uint8_t k = 0; k < total; ++k) {
+    const uint8_t p = arq_mesh_seq_to_p((uint8_t)((from + k) % total), s->n);
     if (!(s->done & (1UL << p))) return (int8_t)p;
   }
   return -1;
 }
+int8_t arq_mesh_next_pending(const arq_mesh_sess_t *s) { return pending_from(s, 0); }
 
 bool arq_mesh_prep_done(arq_mesh_sess_t *s) {
   if (s->st != ARQ_MESH_PREP) return false;
-  const int8_t p = arq_mesh_next_pending(s);
+  const int8_t p = s->ref_pending ? (int8_t)s->ref : arq_mesh_next_pending(s);
   if (p < 0) return false;
   s->cur = (uint8_t)p;
+  s->jump = true;                        // primer punto: desde la altura inicial
   s->st = ARQ_MESH_MOVING;
   return true;
+}
+
+float arq_mesh_point_start_z(const arq_mesh_sess_t *s, float start_z) {
+  // En un salto no se usa la altura de otro punto (ni la guardada del destino: la cama puede haber cambiado desde entonces).
+  return arq_mesh_start_z(s->have_last && !s->jump, s->last_z, start_z);
 }
 
 bool arq_mesh_arrived(arq_mesh_sess_t *s, float start_z) {
@@ -170,29 +208,56 @@ bool arq_mesh_jog(arq_mesh_sess_t *s, int8_t dir) {
 
 uint8_t arq_mesh_confirm(arq_mesh_sess_t *s, float z_abs) {
   if (s->st != ARQ_MESH_ADJUST) return ARQ_MESH_E_STATE;
-  if (s->cur >= ARQ_MESH_PTS) return ARQ_MESH_E_BAD_POINT;
+  if (!arq_mesh_is_node(s->cur, s->n)) return ARQ_MESH_E_BAD_POINT;
   if (!finite_f(z_abs)) return ARQ_MESH_E_NAN;
   if (z_abs < ARQ_MESH_Z_MIN - 0.005f || z_abs > ARQ_MESH_Z_MAX + 0.005f) return ARQ_MESH_E_Z_RANGE;
-  s->z[s->cur] = z_abs;
-  s->done |= 1UL << s->cur;
+  const uint8_t p = s->cur;
+  const uint32_t grid = arq_mesh_grid_mask(s->n);
+  if (s->ref_pending) {                  // referencia de una malla guardada: se reconstruyen las alturas de todos los demas
+    for (uint8_t q = 0; q < ARQ_MESH_PTS; ++q) s->z[q] = (grid & (1UL << q)) ? z_abs - s->base[p] + s->base[q] : 0.0f;
+    s->done = grid;
+    s->ref_z = z_abs;
+    s->ref_pending = false;
+  }
+  else if (s->edit && p == s->ref) {     // se re-mide la referencia: los reconstruidos la acompanan; los medidos se quedan
+    const float delta = z_abs - s->ref_z;
+    for (uint8_t q = 0; q < ARQ_MESH_PTS; ++q) if (q != p && (s->done & (1UL << q)) && !(s->meas & (1UL << q))) s->z[q] += delta;
+    s->ref_z = z_abs;
+  }
+  s->z[p] = z_abs;
+  s->done |= 1UL << p;
+  s->meas |= 1UL << p;
   s->last_z = z_abs;
   s->have_last = true;
+  s->last_p = p;
   s->redo = 0;
-  const int8_t nx = arq_mesh_next_pending(s);
+  // Sigue por el siguiente pendiente DESPUES del confirmado: un punto saltado se deja para la vuelta (o se va a el desde el mapa).
+  const uint8_t seq = arq_mesh_p_to_seq(p, s->n);
+  const int8_t nx = pending_from(s, (uint8_t)(seq + 1));
   if (nx < 0) { s->st = ARQ_MESH_REVIEW; }
-  else { s->cur = (uint8_t)nx; s->st = ARQ_MESH_MOVING; }
+  else { s->cur = (uint8_t)nx; s->jump = arq_mesh_p_to_seq((uint8_t)nx, s->n) != seq + 1; s->st = ARQ_MESH_MOVING; }
+  return ARQ_MESH_OK;
+}
+
+uint8_t arq_mesh_goto(arq_mesh_sess_t *s, uint8_t p) {
+  if (s->st != ARQ_MESH_ADJUST && s->st != ARQ_MESH_REVIEW) return ARQ_MESH_E_STATE;
+  if (s->ref_pending) return ARQ_MESH_E_REF;
+  if (!arq_mesh_is_node(p, s->n)) return ARQ_MESH_E_BAD_POINT;
+  if (s->st == ARQ_MESH_ADJUST && p == s->cur) return ARQ_MESH_OK;     // ya esta ahi
+  s->redo = (s->done & (1UL << p)) ? 1 : 0;
+  s->done &= ~(1UL << p);            // vuelve a estar PENDIENTE: no cuenta hasta que el usuario lo confirme de nuevo
+  s->meas &= ~(1UL << p);
+  s->z[p] = 0.0f;
+  s->cur = p;
+  s->jump = true;
+  s->st = ARQ_MESH_MOVING;
   return ARQ_MESH_OK;
 }
 
 uint8_t arq_mesh_repeat(arq_mesh_sess_t *s, uint8_t p) {
   if (s->st != ARQ_MESH_ADJUST && s->st != ARQ_MESH_REVIEW) return ARQ_MESH_E_STATE;
   if (p >= ARQ_MESH_PTS || !(s->done & (1UL << p))) return ARQ_MESH_E_BAD_POINT;
-  s->done &= ~(1UL << p);            // vuelve a estar PENDIENTE: no cuenta hasta que el usuario lo confirme de nuevo
-  s->z[p] = 0.0f;
-  s->cur = p;
-  s->redo = 1;
-  s->st = ARQ_MESH_MOVING;
-  return ARQ_MESH_OK;
+  return arq_mesh_goto(s, p);
 }
 
 void arq_mesh_cancel(arq_mesh_sess_t *s) {
@@ -219,18 +284,53 @@ bool arq_mesh_finish(arq_mesh_sess_t *s) {
 
 // ---- Calculo y validacion --------------------------------------------------------------------------------------------------------
 uint8_t arq_mesh_corrections(const arq_mesh_sess_t *s, float out[ARQ_MESH_PTS]) {
-  for (uint8_t p = 0; p < ARQ_MESH_PTS; ++p) {
-    if (!(s->done & (1UL << p))) return ARQ_MESH_E_INCOMPLETE;
-    if (!finite_f(s->z[p])) return ARQ_MESH_E_NAN;
-  }
+  const uint32_t grid = arq_mesh_grid_mask(s->n);
+  if (s->ref_pending || (s->done & grid) != grid) return ARQ_MESH_E_INCOMPLETE;
+  for (uint8_t p = 0; p < ARQ_MESH_PTS; ++p) if ((grid & (1UL << p)) && !finite_f(s->z[p])) return ARQ_MESH_E_NAN;
   const float ref = s->z[ARQ_MESH_CENTER];
-  float tmp[ARQ_MESH_PTS];
+  float tmp[ARQ_MESH_PTS] = { 0 };
   for (uint8_t p = 0; p < ARQ_MESH_PTS; ++p) {
+    if (!(grid & (1UL << p))) continue;
     tmp[p] = s->z[p] - ref;
     if (fabsf(tmp[p]) > ARQ_MESH_MAX_DEV) return ARQ_MESH_E_RANGE;
   }
   tmp[ARQ_MESH_CENTER] = 0.0f;
+  if (s->n == ARQ_MESH_N_SMALL) arq_mesh_expand3(tmp);
   memcpy(out, tmp, sizeof(tmp));
+  return ARQ_MESH_OK;
+}
+
+void arq_mesh_edit_view(const arq_mesh_sess_t *s, float out[ARQ_MESH_PTS]) {
+  if (s->ref_pending) { memcpy(out, s->base, sizeof(s->base)); return; }        // aun sin referencia: la malla guardada
+  const float zero = (s->done & (1UL << ARQ_MESH_CENTER)) ? s->z[ARQ_MESH_CENTER] : s->ref_z - s->base[s->ref] + s->base[ARQ_MESH_CENTER];
+  for (uint8_t p = 0; p < ARQ_MESH_PTS; ++p) out[p] = (s->done & (1UL << p)) ? s->z[p] - zero : 0.0f;
+}
+
+// ---- 3x3 y ajuste fino ----------------------------------------------------------------------------------------------------------
+void arq_mesh_expand3(float v[ARQ_MESH_PTS]) {
+  for (uint8_t iy = 0; iy < ARQ_MESH_N; ++iy) for (uint8_t ix = 0; ix < ARQ_MESH_N; ++ix) {
+    if (!(ix & 1) && !(iy & 1)) continue;                                      // nodo medido
+    const uint8_t x0 = ix - (ix & 1), x1 = ix + (ix & 1), y0 = iy - (iy & 1), y1 = iy + (iy & 1);
+    v[iy * ARQ_MESH_N + ix] = (v[y0 * ARQ_MESH_N + x0] + v[y0 * ARQ_MESH_N + x1] + v[y1 * ARQ_MESH_N + x0] + v[y1 * ARQ_MESH_N + x1]) * 0.25f;
+  }
+}
+
+bool arq_mesh_is_3x3(const float v[ARQ_MESH_PTS]) {
+  float e[ARQ_MESH_PTS];
+  memcpy(e, v, sizeof(e));
+  arq_mesh_expand3(e);
+  for (uint8_t p = 0; p < ARQ_MESH_PTS; ++p) if (!finite_f(v[p]) || !(fabsf(v[p] - e[p]) <= ARQ_MESH_FIT_TOL)) return false;
+  return true;
+}
+
+uint8_t arq_mesh_tune(float v[ARQ_MESH_PTS], uint8_t n, uint8_t p, int8_t dir) {
+  if (!arq_mesh_is_node(p, n) || !dir) return ARQ_MESH_E_BAD_POINT;
+  if (p == ARQ_MESH_CENTER) return ARQ_MESH_E_CENTER;
+  if (!finite_f(v[p])) return ARQ_MESH_E_NAN;
+  const float nv = floorf((v[p] + (dir > 0 ? ARQ_MESH_TUNE_STEP : -ARQ_MESH_TUNE_STEP)) * 1000.0f + 0.5f) / 1000.0f;
+  if (fabsf(nv) > ARQ_MESH_MAX_DEV) return ARQ_MESH_E_RANGE;
+  v[p] = nv;
+  if (arq_mesh_size(n) == ARQ_MESH_N_SMALL) arq_mesh_expand3(v);
   return ARQ_MESH_OK;
 }
 

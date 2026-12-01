@@ -54,7 +54,13 @@ typedef struct {
   bool     mesh_ok;               // Marlin tiene una malla 5x5 valida
   uint8_t  mesh_err;              // si !mesh_ok: arq_mesh_err_t
   bool     rel;                   // val[] son DESVIACIONES relativas al centro (REVIEW / malla guardada); si no, son Z absolutas medidas
-  uint32_t mask;                  // puntos con valor en val[]
+  uint32_t mask;                  // puntos con valor en val[] (solo nodos de la rejilla n x n)
+  uint8_t  n;                     // rejilla que se muestra: la de la sesion, o la de la malla guardada (3 o 5)
+  uint8_t  size_sel;              // tamano elegido para la proxima medicion (3 o 5)
+  uint8_t  ref, last_p;           // edit: referencia. Ultimo punto confirmado (ARQ_MESH_NONE = ninguno)
+  bool     edit, ref_pending;     // corrigiendo una malla guardada / aun sin medir la referencia
+  uint32_t meas;                  // puntos medidos fisicamente en esta sesion
+  bool     dirty;                 // la malla en memoria tiene cambios sin guardar en la EEPROM
   float    val[ARQ_MESH_PTS];
   float    fade_mm;               // altura de desvanecimiento (0 = sin desvanecimiento)
 } arq_mesh_info_t;
@@ -70,7 +76,10 @@ int16_t arq_mesh_ctl_bed_max();
 void    arq_mesh_ctl_select_step(uint8_t idx);
 bool    arq_mesh_ctl_jog(int8_t dir);                           // +1 sube / -1 baja un paso. false si no se pudo (ocupado o limite)
 uint8_t arq_mesh_ctl_confirm();                                 // confirma el punto: lee la Z REAL de Marlin y la registra
-uint8_t arq_mesh_ctl_repeat(uint8_t p);                         // vuelve a medir el punto p
+uint8_t arq_mesh_ctl_goto(uint8_t p);                           // va a cualquier punto, medido (lo repite) o pendiente
+uint8_t arq_mesh_ctl_set_size(uint8_t n);                       // 3 o 5 puntos por lado para la proxima medicion (fuera de sesion)
+uint8_t arq_mesh_ctl_start_edit(int16_t bed_temp, uint8_t ref); // corrige la malla guardada: Home, mide 'ref' y permite elegir puntos
+uint8_t arq_mesh_ctl_tune(uint8_t p, int8_t dir);               // ajuste fino de +-0,01 mm de un punto guardado (queda sin guardar)
 void    arq_mesh_ctl_cancel();                                  // cancela con seguridad (conserva la malla anterior)
 uint8_t arq_mesh_ctl_commit();                                  // REVIEW: valida y entrega la malla a Marlin y la activa (atomico)
 uint8_t arq_mesh_ctl_save();                                    // M500 (guarda TODOS los ajustes, incluida la malla) y comprueba el resultado

@@ -163,6 +163,115 @@ int main() {
     arq_mesh_sess_t q; fill(q, [](uint8_t) -> float { return 0.0f; });
     arq_mesh_repeat(&q, 3); arq_mesh_cancel(&q); CHECK(q.done == 0, "cancelar durante una repeticion borra todo");
   }
+  // ---- Ir a cualquier punto: saltar y volver -----------------------------------------------------------------------------------
+  { arq_mesh_sess_t s; start(s);
+    for (int i = 0; i < 3; ++i) take(s, 0.10f);                      // medidos 0,1,2; en curso el 3
+    CHECK(arq_mesh_goto(&s, 4) == ARQ_MESH_OK && s.cur == 4 && s.st == ARQ_MESH_MOVING && s.jump && !s.redo, "saltar al punto 4 (pendiente) dejando el 3");
+    CHECK(near(arq_mesh_point_start_z(&s, 1.0f), 1.0f), "en un salto se baja desde la altura inicial, no desde la ultima + 0,6");
+    arq_mesh_arrived(&s, 1.0f); take(s, 0.20f);
+    CHECK(s.cur == 9 && !(s.done & (1u << 3)), "tras confirmar sigue por el siguiente en orden (9): el saltado no se fuerza enseguida");
+    CHECK(arq_mesh_goto(&s, 3) == ARQ_MESH_OK && s.cur == 3, "volver al punto saltado cuando se quiera");
+    arq_mesh_arrived(&s, 1.0f); take(s, 0.30f);
+    CHECK(s.cur == 9 && near(s.z[3], 0.30f) && s.last_p == 3, "despues continua en el 9; ultimo confirmado = 3");
+    // saltar uno y no volver: al llegar al final se recorre la vuelta y aparece
+    arq_mesh_sess_t k; start(k); take(k, 0.0f); arq_mesh_goto(&k, 2); arq_mesh_arrived(&k, 1.0f);   // se salta el 1
+    for (int i = 0; i < 23; ++i) take(k, 0.0f);
+    CHECK(k.st == ARQ_MESH_ADJUST && k.cur == 1 && k.jump && arq_mesh_count(&k) == 24, "el punto saltado se pide al final (cur=%u, %u)", k.cur, arq_mesh_count(&k));
+    take(k, 0.0f); CHECK(k.st == ARQ_MESH_REVIEW, "y entonces REVIEW");
+    // consecutivos: se usa ultima + margen
+    arq_mesh_sess_t c; start(c); arq_mesh_confirm(&c, 0.10f);
+    CHECK(!c.jump && near(arq_mesh_point_start_z(&c, 1.0f), 0.70f), "punto siguiente en orden: ultima + 0,6");
+    arq_mesh_sess_t g; start(g); const uint8_t here = g.cur;
+    CHECK(arq_mesh_goto(&g, here) == ARQ_MESH_OK && g.st == ARQ_MESH_ADJUST, "ir al punto en el que ya se esta: no se mueve");
+    CHECK(arq_mesh_goto(&g, 25) == ARQ_MESH_E_BAD_POINT, "indice invalido");
+    arq_mesh_sess_t m; arq_mesh_sess_reset(&m); CHECK(arq_mesh_goto(&m, 3) == ARQ_MESH_E_STATE, "sin sesion");
+    arq_mesh_begin(&m); CHECK(arq_mesh_goto(&m, 3) == ARQ_MESH_E_STATE, "durante PREP");
+    arq_mesh_prep_done(&m); CHECK(arq_mesh_goto(&m, 3) == ARQ_MESH_E_STATE, "mientras se mueve");
+  }
+  // ---- Medicion 3x3 ------------------------------------------------------------------------------------------------------------
+  { const uint8_t order[9] = { 0, 2, 4, 14, 12, 10, 20, 22, 24 };
+    bool ok = true; for (uint8_t q = 0; q < 9; ++q) if (arq_mesh_seq_to_p(q, 3) != order[q] || arq_mesh_p_to_seq(order[q], 3) != q) ok = false;
+    CHECK(ok && arq_mesh_seq_to_p(9, 3) == 0xFF && arq_mesh_p_to_seq(1, 3) == 0xFF, "orden 3x3 en serpentina sobre los 9 nodos");
+    CHECK(arq_mesh_points(3) == 9 && arq_mesh_points(5) == 25 && arq_mesh_size(4) == 5, "solo 3 o 5");
+    CHECK(arq_mesh_grid_mask(5) == 0x1FFFFFFu && arq_mesh_is_node(ARQ_MESH_CENTER, 3), "mascaras; el centro es nodo en 3x3");
+    arq_mesh_sess_t s; arq_mesh_sess_reset(&s); arq_mesh_begin(&s, 3); arq_mesh_prep_done(&s); arq_mesh_arrived(&s, 1.0f);
+    bool seq = true;
+    for (int i = 0; i < 9; ++i) { if (s.cur != order[i]) seq = false; take(s, 0.01f * s.cur * s.cur / 8 + 0.02f * (s.cur % 5)); if (i == 3) CHECK(arq_mesh_percent(&s) == 44, "4 de 9 = 44 %% (%u)", arq_mesh_percent(&s)); }
+    CHECK(seq && s.st == ARQ_MESH_REVIEW && arq_mesh_count(&s) == 9 && arq_mesh_percent(&s) == 100, "9 puntos -> REVIEW");
+    CHECK(arq_mesh_goto(&s, 1) == ARQ_MESH_E_BAD_POINT, "en 3x3 no se puede ir a un punto intermedio");
+    float c[25]; CHECK(arq_mesh_corrections(&s, c) == ARQ_MESH_OK && arq_mesh_is_3x3(c), "correcciones 5x5 derivadas de 3x3");
+    CHECK(near(c[1], (c[0] + c[2]) / 2) && near(c[5], (c[0] + c[10]) / 2) && near(c[6], (c[0] + c[2] + c[10] + c[12]) / 4), "intermedios = media de sus vecinos");
+    // EXACTITUD: interpolar la malla 5x5 derivada da lo mismo que interpolar la 3x3 en cualquier punto
+    auto bil = [](const float *v, int n, int stride, float u, float w) -> float {   // u,w en 0..1
+      float fx = u * (n - 1), fy = w * (n - 1); int ix = (int)fx, iy = (int)fy; if (ix > n - 2) ix = n - 2; if (iy > n - 2) iy = n - 2;
+      fx -= ix; fy -= iy; auto at = [&](int x, int y) { return v[(y * stride) * 5 + x * stride]; };
+      return (at(ix, iy) * (1 - fx) + at(ix + 1, iy) * fx) * (1 - fy) + (at(ix, iy + 1) * (1 - fx) + at(ix + 1, iy + 1) * fx) * fy;
+    };
+    float worst = 0; for (int i = 0; i <= 200; ++i) for (int j = 0; j <= 200; ++j) { const float d = fabsf(bil(c, 5, 1, i / 200.0f, j / 200.0f) - bil(c, 3, 2, i / 200.0f, j / 200.0f)); if (d > worst) worst = d; }
+    CHECK(worst < 1e-5f, "la malla 5x5 derivada compensa IGUAL que la 3x3 en 40401 puntos (peor diferencia %.7f mm)", worst);
+    float five[25]; for (int p = 0; p < 25; ++p) five[p] = 0; CHECK(arq_mesh_is_3x3(five), "plana: compatible con 3x3");
+    five[6] = 0.05f; CHECK(!arq_mesh_is_3x3(five), "una 5x5 con detalle propio no se toma por 3x3");
+    five[6] = NAN; CHECK(!arq_mesh_is_3x3(five), "NaN no es 3x3");
+    // desviacion excesiva en un nodo
+    arq_mesh_sess_t e; arq_mesh_sess_reset(&e); arq_mesh_begin(&e, 3); arq_mesh_prep_done(&e); arq_mesh_arrived(&e, 1.0f);
+    for (int i = 0; i < 9; ++i) take(e, e.cur == 24 ? 2.5f : 0.0f);
+    CHECK(arq_mesh_corrections(&e, c) == ARQ_MESH_E_RANGE, "3x3: desviacion > 2 mm rechazada");
+  }
+  // ---- Corregir una malla guardada ----------------------------------------------------------------------------------------------
+  { float base[25]; for (int p = 0; p < 25; ++p) base[p] = 0.01f * (p % 5) - 0.02f * (p / 5) + 0.02f;   // centro = 0
+    base[ARQ_MESH_CENTER] = 0;
+    arq_mesh_sess_t s; arq_mesh_sess_reset(&s);
+    CHECK(arq_mesh_begin_edit(&s, 5, base, ARQ_MESH_CENTER) && s.edit && s.ref_pending && arq_mesh_prep_done(&s) && s.cur == ARQ_MESH_CENTER && s.jump, "editar: primero la referencia (centro)");
+    float v[25]; arq_mesh_edit_view(&s, v); CHECK(!memcmp(v, base, sizeof v), "antes de medir la referencia se muestra la malla guardada");
+    arq_mesh_arrived(&s, 1.0f);
+    CHECK(arq_mesh_goto(&s, 3) == ARQ_MESH_E_REF, "no se puede ir a otro punto sin medir la referencia");
+    float c[25]; CHECK(arq_mesh_corrections(&s, c) == ARQ_MESH_E_INCOMPLETE, "sin referencia no hay malla que aplicar");
+    CHECK(arq_mesh_confirm(&s, -0.13f) == ARQ_MESH_OK && s.st == ARQ_MESH_REVIEW && arq_mesh_count(&s) == 25, "con la referencia: revision con los 25");
+    CHECK(arq_mesh_corrections(&s, c) == ARQ_MESH_OK, "corr");
+    bool same = true; for (int p = 0; p < 25; ++p) if (!near(c[p], base[p])) same = false;
+    CHECK(same, "sin cambiar ningun punto la malla queda IGUAL (aunque el Home haya variado)");
+    // corregir un solo punto
+    CHECK(arq_mesh_goto(&s, 7) == ARQ_MESH_OK, "corregir el punto 7");
+    arq_mesh_arrived(&s, 1.0f); CHECK(arq_mesh_confirm(&s, -0.13f + 0.25f) == ARQ_MESH_OK && s.st == ARQ_MESH_REVIEW, "y vuelve a la revision");
+    arq_mesh_corrections(&s, c); bool others = true; for (int p = 0; p < 25; ++p) if (p != 7 && !near(c[p], base[p])) others = false;
+    CHECK(near(c[7], 0.25f) && others, "solo cambia el punto corregido (%.3f)", c[7]);
+    CHECK(s.meas == ((1u << 7) | (1u << 12)), "quedan marcados como medidos solo la referencia y el 7");
+    // re-medir la referencia (se midio mal): los reconstruidos la acompanan y el 7, medido, conserva su altura real
+    arq_mesh_goto(&s, ARQ_MESH_CENTER); arq_mesh_arrived(&s, 1.0f); arq_mesh_confirm(&s, -0.10f);
+    arq_mesh_corrections(&s, c); others = true; for (int p = 0; p < 25; ++p) if (p != 7 && p != 12 && !near(c[p], base[p])) others = false;
+    CHECK(others && near(c[7], 0.12f - (-0.10f)) && near(c[12], 0), "repetir la referencia no deforma el resto (c7=%.3f)", c[7]);
+    // CENTRO MAL MEDIDO en la malla guardada: todas las correcciones estan desplazadas en e. Referencia = un punto de confianza (6).
+    float real[25], bad[25]; for (int p = 0; p < 25; ++p) real[p] = base[p];
+    const float err = 0.15f; for (int p = 0; p < 25; ++p) bad[p] = p == 12 ? 0.0f : real[p] - err;
+    arq_mesh_sess_t a; arq_mesh_sess_reset(&a); arq_mesh_begin_edit(&a, 5, bad, 6);
+    arq_mesh_prep_done(&a); CHECK(a.cur == 6, "editar con otra referencia: empieza por ella"); arq_mesh_arrived(&a, 1.0f);
+    const float zero = 0.40f;                            // Z fisica real del centro en esta sesion
+    arq_mesh_confirm(&a, zero + real[6]);
+    arq_mesh_goto(&a, ARQ_MESH_CENTER); arq_mesh_arrived(&a, 1.0f); arq_mesh_confirm(&a, zero);
+    CHECK(arq_mesh_corrections(&a, c) == ARQ_MESH_OK, "corr centro");
+    bool fixed = true; for (int p = 0; p < 25; ++p) if (p != 6 && !near(c[p], real[p])) fixed = false;
+    CHECK(fixed, "medir referencia de confianza + centro corrige los demas puntos de un centro mal medido");
+    // 3x3 guardada
+    float b3[25]; for (int p = 0; p < 25; ++p) b3[p] = 0; b3[0] = 0.20f; b3[24] = -0.10f; arq_mesh_expand3(b3);
+    arq_mesh_sess_t t; arq_mesh_sess_reset(&t); CHECK(!arq_mesh_begin_edit(&t, 3, b3, 1) && t.st == ARQ_MESH_IDLE, "3x3: la referencia debe ser un nodo");
+    CHECK(arq_mesh_begin_edit(&t, 3, b3, 12), "editar 3x3"); arq_mesh_prep_done(&t); arq_mesh_arrived(&t, 1.0f); arq_mesh_confirm(&t, 0.05f);
+    arq_mesh_goto(&t, 0); arq_mesh_arrived(&t, 1.0f); arq_mesh_confirm(&t, 0.05f + 0.40f);
+    CHECK(arq_mesh_corrections(&t, c) == ARQ_MESH_OK && near(c[0], 0.40f) && near(c[24], -0.10f) && near(c[1], 0.20f) && near(c[6], 0.10f) && arq_mesh_is_3x3(c), "corregir una esquina 3x3 recalcula sus intermedios (c1=%.3f c6=%.3f)", c[1], c[6]);
+    arq_mesh_cancel(&t); CHECK(t.st == ARQ_MESH_ABORTED && !t.edit && t.done == 0, "cancelar la correccion");
+    float nanb[25] = {}; nanb[3] = NAN; CHECK(!arq_mesh_begin_edit(&t, 5, nanb, 12) && !arq_mesh_begin_edit(&t, 5, nullptr, 12), "base invalida");
+  }
+  // ---- Ajuste fino ---------------------------------------------------------------------------------------------------------------
+  { float v[25] = {};
+    CHECK(arq_mesh_tune(v, 5, 7, +1) == ARQ_MESH_OK && near(v[7], 0.01f) && arq_mesh_tune(v, 5, 7, -1) == ARQ_MESH_OK && arq_mesh_tune(v, 5, 7, -1) == ARQ_MESH_OK && near(v[7], -0.01f), "+0,01 / -0,01");
+    for (int i = 0; i < 100; ++i) arq_mesh_tune(v, 5, 3, +1);
+    CHECK(near(v[3], 1.00f, 1e-6f), "100 pasos sin error acumulado (%.7f)", v[3]);
+    CHECK(arq_mesh_tune(v, 5, ARQ_MESH_CENTER, +1) == ARQ_MESH_E_CENTER && v[12] == 0, "el centro no se ajusta");
+    v[4] = 2.0f; CHECK(arq_mesh_tune(v, 5, 4, +1) == ARQ_MESH_E_RANGE && near(v[4], 2.0f), "limite 2 mm");
+    CHECK(arq_mesh_tune(v, 5, 30, +1) == ARQ_MESH_E_BAD_POINT && arq_mesh_tune(v, 5, 1, 0) == ARQ_MESH_E_BAD_POINT, "invalidos");
+    float w[25] = {}; CHECK(arq_mesh_tune(w, 3, 1, +1) == ARQ_MESH_E_BAD_POINT, "3x3: los intermedios no se ajustan");
+    for (int i = 0; i < 10; ++i) arq_mesh_tune(w, 3, 0, +1);
+    CHECK(near(w[0], 0.10f) && near(w[1], 0.05f) && near(w[6], 0.025f) && arq_mesh_is_3x3(w), "3x3: ajustar un nodo recalcula los intermedios y sigue siendo 3x3");
+  }
   // ---- Estadisticas ------------------------------------------------------------------------------------------------------------
   { float v[25]; for (int p = 0; p < 25; ++p) v[p] = 0;
     v[3] = 0.20f; v[17] = -0.30f;
