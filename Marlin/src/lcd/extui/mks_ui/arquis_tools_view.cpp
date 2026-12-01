@@ -37,12 +37,12 @@ void arq_speed_forget() { memset(&V, 0, sizeof(V)); }
 
 void arq_speed_build(lv_obj_t *scr, lv_event_cb_t cb) {
   arq_speed_forget();
-  arq_header_create(&V.hd, scr, "Velocidad", false, cb, ARQ_SID_BACK);
+  arq_header_create(&V.hd, scr, "Velocidad y flujo", false, cb, ARQ_SID_BACK);
   const lv_coord_t lw = 196, rx = ARQ_MARGIN + lw + ARQ_GAP, rw = ARQ_W - ARQ_MARGIN - rx;
   V.feed = arq_card_create(scr, ARQ_MARGIN, CY0, lw, 82, ARQ_LAYOUT_PICK, ARQ_BTN_SECONDARY, cb, ARQ_SID_FEED);
-  arq_card_set_icon(V.feed, &arq_icon_speed, ARQ_TINT_ACCENT); arq_card_set_title(V.feed, "Movimiento", ARQ_TEXT_MUTED); arq_card_set_value(V.feed, v_f, ARQ_TEXT_NUM_L);
+  arq_card_set_icon(V.feed, &arq_icon_speed, ARQ_TINT_ACCENT); arq_card_set_title(V.feed, "Velocidad", ARQ_TEXT_MUTED); arq_card_set_value(V.feed, v_f, ARQ_TEXT_NUM_L);
   V.flow = arq_card_create(scr, ARQ_MARGIN, CY0 + 90, lw, 82, ARQ_LAYOUT_PICK, ARQ_BTN_SECONDARY, cb, ARQ_SID_FLOW);
-  arq_card_set_icon(V.flow, &arq_icon_filament, ARQ_TINT_ACCENT); arq_card_set_title(V.flow, "Extrusi\xC3\xB3n", ARQ_TEXT_MUTED); arq_card_set_value(V.flow, v_e, ARQ_TEXT_NUM_L);
+  arq_card_set_icon(V.flow, &arq_icon_filament, ARQ_TINT_ACCENT); arq_card_set_title(V.flow, "Flujo", ARQ_TEXT_MUTED); arq_card_set_value(V.flow, v_e, ARQ_TEXT_NUM_L);
   static const char *const step_txt[3] = { "1" PCT, "5" PCT, "10" PCT };
   const lv_coord_t sw = (lw - 2 * ARQ_GAP) / 3, sy = CY0 + 180;
   for (uint8_t i = 0; i < 3; ++i) V.st[i] = arq_button_create(scr, ARQ_MARGIN + i * (sw + ARQ_GAP), sy, sw, CY1 - sy, nullptr, step_txt[i], ARQ_BTN_SECONDARY, cb, ARQ_SID_S1 + i);
@@ -60,7 +60,7 @@ void arq_speed_update(const arq_speed_model_t *m) {
   snprintf(v_f, sizeof(v_f), "%d%%", m->feed); snprintf(v_e, sizeof(v_e), "%d%%", m->flow);
   snprintf(v_big, sizeof(v_big), "%d%%", m->sel ? m->flow : m->feed);
   arq_card_set_selected(V.feed, m->sel == 0); arq_card_set_selected(V.flow, m->sel == 1);
-  arq_card_set_title(V.big, m->sel ? "Extrusi\xC3\xB3n" : "Movimiento", ARQ_TEXT_MUTED);
+  arq_card_set_title(V.big, m->sel ? "Flujo (filamento)" : "Velocidad de impresi\xC3\xB3n", ARQ_TEXT_MUTED);
   for (uint8_t i = 0; i < 3; ++i) { static const uint8_t v[3] = { 1, 5, 10 }; arq_card_set_kind(V.st[i], m->step == v[i] ? ARQ_BTN_PRIMARY : ARQ_BTN_SECONDARY); }
   arq_card_refresh(V.feed); arq_card_refresh(V.flow); arq_card_refresh(V.big);
 }
