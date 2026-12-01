@@ -493,6 +493,7 @@ void arq_options_draw() {
   if (uiCfg.print_state != WORKING) {                      // como la original: mover y extruir solo sin una impresion en marcha
     add(ACT_EXTRUDE, &arq_icon_down, "Extruir");
     add(ACT_MOVE, &arq_icon_move, "Mover");
+    if (uiCfg.print_state == PAUSED) add(ACT_SPEED, &arq_icon_speed, "Velocidad");   // en pausa tambien se puede ajustar velocidad y flujo
   }
   else {
     add(ACT_SPEED, &arq_icon_speed, "Velocidad");

@@ -243,3 +243,10 @@ Rama `claude/pensive-cray-ib96kb`, sobre `fdff0cd`. Código en `0bae5fc`; solo c
 
 ## Manual de uso completo
 `docs/arquis/MANUAL_DE_USO.md`: árbol de todas las pantallas, qué hace cada una, valores de fábrica, dónde se ajusta cada cosa (y si se guarda con M500), puesta a punto en orden y problemas frecuentes. Incluye Malla 5×5, PID, Rendimiento y perfiles. Se genera también en PDF con capturas de la interfaz: `docs/arquis/Manual_de_uso_ARQUIS_XQ1.pdf` (`herramientas/manual/generar_pdf.sh`; requiere pandoc, Node con Playwright/Chromium y las fuentes Inter y DejaVu).
+
+## Pausa y M600 (extrusor directo, sin sensor de filamento)
+- Los dialogos de pausa/M600 no se dibujaban en la UI LVGL (`ui.pause_show_message()` era una macro vacia): ahora aparecen con su boton de continuar y el menu Purgar/Continuar.
+- Pausa con `PARK_HEAD_ON_PAUSE`: M25 estaciona y espera confirmacion; ya no se repiten movimientos ni queda el estado en PAUSED.
+- `PAUSE_PARK_NOZZLE_TIMEOUT` 45 -> 150 s; descarga 100 -> 60 mm y carga rapida 0 -> 40 mm (extrusor directo).
+- Opciones: en pausa tambien aparece Velocidad (velocidad % y flujo %). Tarjetas renombradas "Velocidad" / "Flujo".
+- Sin probar en la impresora todavia.
