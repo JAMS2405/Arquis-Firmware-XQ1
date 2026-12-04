@@ -2215,7 +2215,10 @@
 #endif
 
 // Homing speeds (linear=mm/min, rotational=°/min)
-#define HOMING_FEEDRATE_MM_M { (50*60), (50*60), (4*60) }
+// Arquis (2026-12-02): punto intermedio. Con 70/70/6 (2026-12-01) los motores sonaban muy duro; antes eran 50/50/4.
+// Ahora X/Y 60 mm/s y Z 4,5 mm/s (queda por debajo del maximo de Z del XQ1, 5 mm/s, que recortaria cualquier valor mayor).
+// Vale para las dos maquinas del firmware unico.
+#define HOMING_FEEDRATE_MM_M { (60*60), (60*60), (4.5*60) }
 
 // Validate that endstops are triggered on homing moves
 #define VALIDATE_HOMING_ENDSTOPS

@@ -127,7 +127,7 @@ Muestra el **progreso**, el tiempo transcurrido y restante (cuando hay datos suf
 
 # 3. Objetos (cancelar uno sin parar el resto)
 
-Requiere un G-code con `M486` (el plugin de Cura de este repositorio lo añade; en PrusaSlicer y Orca: «Label objects» en formato Marlin). La pantalla muestra el **mapa de la cama** y la **lista** (hasta 30 objetos), con **zoom ×1 / ×2 / ×4** y cambio de página. Tocar un objeto en el mapa o en la lista los sincroniza. Estados: *Pendiente · Imprimiendo · Completado · Cancelado*.
+Requiere un G-code con `M486` (el plugin de Cura de este repositorio lo añade; en PrusaSlicer: «Label objects» con formato Marlin; en Orca: activar «Exclude objects» (Proceso > Otros) con el G-code en Marlin 2, ya que «Label objects» solo escribe comentarios y no emite `M486`). La pantalla muestra el **mapa de la cama** y la **lista** (hasta 30 objetos), con **zoom ×1 / ×2 / ×4** y cambio de página. Tocar un objeto en el mapa o en la lista los sincroniza. Estados: *Pendiente · Imprimiendo · Completado · Cancelado*.
 
 ![Mapa y lista de objetos](manual/img/obj_mapa.png)
 
