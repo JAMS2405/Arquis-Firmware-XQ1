@@ -2,6 +2,11 @@
 # download_mks_assets.py
 # Added by HAS_TFT_LVGL_UI to download assets from Makerbase repo
 #
+# ARQUIS: ya NO se descargan los recursos de Makerbase (logo e iconos originales). En cada build se
+# regenera <build>/<entorno>/assets copiando la carpeta sd_assets/ de este repositorio (logo ARQUIS,
+# iconos y fuente). Asi la carpeta assets que sale del build ya es la buena y no hay que sustituirla a mano.
+# La descarga de Makerbase solo se usa como ultimo recurso si no existe sd_assets/ (no deberia pasar).
+#
 import pioutil
 if pioutil.is_pio_build():
     import requests, zipfile, tempfile, shutil
@@ -12,6 +17,16 @@ if pioutil.is_pio_build():
     deps_path = Path(env.Dictionary("PROJECT_LIBDEPS_DIR"))
     zip_path = deps_path / "mks-assets.zip"
     assets_path = Path(env.Dictionary("PROJECT_BUILD_DIR"), env.Dictionary("PIOENV"), "assets")
+    arquis_assets = Path(env.Dictionary("PROJECT_DIR")) / "sd_assets"
+
+    def copy_arquis_assets():
+        print("Copiando assets ARQUIS (sd_assets) a", assets_path)
+        if assets_path.exists():
+            if assets_path.is_dir():
+                shutil.rmtree(assets_path)   # quita lo que dejo un build anterior (p. ej. el logo de Makerbase)
+            else:
+                assets_path.unlink()
+        shutil.copytree(arquis_assets, assets_path)
 
     def download_mks_assets():
         print("Downloading MKS Assets for TFT_LVGL_UI")
@@ -46,8 +61,11 @@ if pioutil.is_pio_build():
             shutil.copy(pic_path / filename, assets_path)
         shutil.rmtree(output_path, ignore_errors=True)
 
-    if not zip_path.exists():
-        download_mks_assets()
+    if arquis_assets.is_dir() and (arquis_assets / "bmp_logo.bin").exists():
+        copy_arquis_assets()
+    else:
+        if not zip_path.exists():
+            download_mks_assets()
 
-    if not assets_path.exists():
-        copy_mks_assets()
+        if not assets_path.exists():
+            copy_mks_assets()
